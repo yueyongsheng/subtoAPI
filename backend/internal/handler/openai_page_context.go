@@ -19,7 +19,7 @@ var codexAdditionalContextName = regexp.MustCompile(`^[A-Za-z0-9_]{1,128}$`)
 func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
 	if (!mayContainCodexCallOutputCandidate(body,
 		"codex_apps_open_page", "codex_apps_selected_page_part_",
-		"browser_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan",
+		"browser_info", "terminal_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan",
 	) && !mayContainCodexAdditionalContextCandidate(body)) || !hasUniqueJSONMembers(body) {
 		return body, false
 	}
@@ -114,7 +114,7 @@ func isCodexAdditionalContextItem(item map[string]json.RawMessage, name string, 
 
 func isKnownCodexUntrustedContextName(name string) bool {
 	switch name {
-	case "browser_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan":
+	case "browser_info", "terminal_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan":
 		return true
 	default:
 		return strings.HasPrefix(name, "codex_apps_")
@@ -127,7 +127,7 @@ func isJSONNull(raw json.RawMessage) bool {
 
 func validCodexUntrustedContext(name, output string) bool {
 	switch name {
-	case "browser_info", "goal_objective", "untrusted_context", "ide_context":
+	case "browser_info", "terminal_info", "goal_objective", "untrusted_context", "ide_context":
 		return strings.TrimSpace(output) != ""
 	case "untrusted_content":
 		// Codex's fallback for an unnamed context source can carry any text, including an empty value.
