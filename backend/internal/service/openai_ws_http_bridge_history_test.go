@@ -347,10 +347,9 @@ func TestResponsesWSBridgeReplayUnionBytesPrefixAndAliases(t *testing.T) {
 		ResponsesWSBridgeReplayUnionBytes([]json.RawMessage{body}, []json.RawMessage{view}))
 }
 
-// Retaining a turn can need more budget than the turn held (each sequence gets
-// its own header array). When that growth does not fit, the history must be
-// dropped instead of being kept under-accounted.
-func TestOpenAIWSHTTPBridgeEndOfTurnResizeFailureDropsHistory(t *testing.T) {
+// Output that exceeds the shared history budget must discard the complete
+// local replay transcript and require full input on a continuation.
+func TestOpenAIWSHTTPBridgeOutputOverflowDropsHistory(t *testing.T) {
 	const n = 200
 	itemRaw := `{"type":"message","role":"user","content":"x"}`
 	items := make([]string, n)
@@ -360,7 +359,8 @@ func TestOpenAIWSHTTPBridgeEndOfTurnResizeFailureDropsHistory(t *testing.T) {
 	outItem := `{"type":"message","id":"m1","role":"assistant","content":[]}`
 	itemsBytes := n * (len(itemRaw) + responsesWSBridgeHistoryItemOverhead)
 	collector := len(outItem) + responsesWSBridgeHistoryItemOverhead + len("m1")
-	free := itemsBytes + collector + 100
+	// The local bridge retains one complete replay sequence.
+	free := itemsBytes + collector - 1
 
 	conn := &ResponsesWSBridgeHistory{}
 	pre := ResponsesWSBridgeHistoryLimit - free
@@ -418,7 +418,12 @@ func TestOpenAIWSHTTPBridgeEndOfTurnResizeFailureDropsHistory(t *testing.T) {
 
 	require.NoError(t, client.Write(ctx, coderws.MessageText,
 		[]byte(`{"type":"response.create","model":"grok","previous_response_id":"resp_first","input":"next"}`)))
-	runErr := <-done
+	var runErr error
+	select {
+	case runErr = <-done:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for history overflow closure")
+	}
 	require.Zero(t, heldAtTurn2, "history that does not fit must be released, not kept under-accounted")
 	var closeErr *OpenAIWSClientCloseError
 	require.True(t, errors.As(runErr, &closeErr))

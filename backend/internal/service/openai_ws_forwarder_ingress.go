@@ -616,7 +616,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				if cacheTurn {
 					items = CloneResponsesWSBridgeReplayItems(items)
 					turnReplayInput, turnReplayInputExists = buildOpenAIWSReplayInputSequenceFromItems(
-						bridgeReplayInput, bridgeReplayInputExists, items, exists, needsBridgeReplay,
+						bridgeReplayInput, bridgeReplayInputExists, items, exists, currentBridgePayload.previousResponseID != "",
 					)
 					turnBytes := ResponsesWSBridgeReplayItemsBytes(turnReplayInput)
 					cacheTurn = history.resize(turnBytes)
@@ -630,6 +630,16 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 				turnReplayInput, turnReplayInputExists = nil, false
 				history.resize(0)
+			}
+			// Account failover uses the complete local transcript. An independent
+			// over-budget turn remains retryable without retaining it as history.
+			turnAccountFailoverInput, turnAccountFailoverInputExists := turnReplayInput, turnReplayInputExists
+			if !cacheTurn {
+				items, exists, extractErr := openAIWSExtractNormalizedInputSequence(currentBridgePayload.payloadRaw)
+				if extractErr != nil {
+					return fmt.Errorf("build websocket http bridge failover input: %w", extractErr)
+				}
+				turnAccountFailoverInput, turnAccountFailoverInputExists = items, exists
 			}
 			if needsBridgeReplay && turnReplayInputExists {
 				updatedPayload, setInputErr := setOpenAIWSPayloadInputSequence(
@@ -696,6 +706,22 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				hooks.AfterTurn(turn, result, bridgeErr)
 			}
 			if bridgeErr != nil {
+				var failoverErr *UpstreamFailoverError
+				if turn > 1 && errors.As(bridgeErr, &failoverErr) && failoverErr != nil {
+					retryPayload, retrySafe, retryPayloadErr := buildOpenAIWSCurrentTurnRetryPayload(
+						currentBridgePayload.rawForHash,
+						turnAccountFailoverInput,
+						turnAccountFailoverInputExists,
+						currentBridgePayload.originalModel,
+					)
+					if retryPayloadErr != nil {
+						return fmt.Errorf("build websocket current-turn failover payload: %w", retryPayloadErr)
+					}
+					if !retrySafe {
+						retryPayload = nil
+					}
+					return newOpenAIWSCurrentTurnFailoverError(bridgeErr, retryPayload)
+				}
 				return bridgeErr
 			}
 			if result == nil {
