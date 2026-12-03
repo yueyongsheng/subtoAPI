@@ -14,13 +14,23 @@ import (
 var codexSelectedPageName = regexp.MustCompile(`^codex_apps_selected_page_part_([1-9][0-9]*)_of_([1-9][0-9]*)$`)
 var codexAdditionalContextName = regexp.MustCompile(`^[A-Za-z0-9_]{1,128}$`)
 
+// mayContainCodexAgentContext is the cheap gate for agent context outputs.
+// Names are checked after decoding so new legitimate context names can pass
+// without weakening item-ID, call-ID, or page-snapshot validation.
+// The type and namespace are JSON strings, which appear literally unless a
+// \u escape spells their letters; without either the body cannot match.
+func mayContainCodexAgentContext(body []byte) bool {
+	if !service.JSONMayEscapePlainASCII(body) &&
+		(!bytes.Contains(body, []byte("function_call_output")) || !bytes.Contains(body, []byte("agent"))) {
+		return false
+	}
+	return service.ResponsesInputHasAgentFunctionCallOutput(body)
+}
+
 // Codex injects external context as standalone outputs, without a model tool call.
 // Use the legacy user-message representation for HTTP Responses interoperability.
 func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
-	if (!mayContainCodexCallOutputCandidate(body,
-		"codex_apps_open_page", "codex_apps_selected_page_part_",
-		"browser_info", "terminal_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan",
-	) && !mayContainCodexAdditionalContextCandidate(body)) || !hasUniqueJSONMembers(body) {
+	if !mayContainCodexAgentContext(body) || !hasUniqueJSONMembers(body) {
 		return body, false
 	}
 	var request map[string]json.RawMessage
@@ -114,7 +124,7 @@ func isCodexAdditionalContextItem(item map[string]json.RawMessage, name string, 
 
 func isKnownCodexUntrustedContextName(name string) bool {
 	switch name {
-	case "browser_info", "terminal_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan":
+	case "browser_info", "browser_tabs", "terminal_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan":
 		return true
 	default:
 		return strings.HasPrefix(name, "codex_apps_")
@@ -127,7 +137,7 @@ func isJSONNull(raw json.RawMessage) bool {
 
 func validCodexUntrustedContext(name, output string) bool {
 	switch name {
-	case "browser_info", "terminal_info", "goal_objective", "untrusted_context", "ide_context":
+	case "browser_info", "browser_tabs", "terminal_info", "goal_objective", "untrusted_context", "ide_context":
 		return strings.TrimSpace(output) != ""
 	case "untrusted_content":
 		// Codex's fallback for an unnamed context source can carry any text, including an empty value.
@@ -144,16 +154,6 @@ func validCodexUntrustedContext(name, output string) bool {
 		}
 		return codexAdditionalContextName.MatchString(name)
 	}
-}
-
-// Codex can add new untrusted-context names without changing the wire shape.
-// Keep the fast path conservative, then let the decoded validation below
-// confirm namespace, call_id, name and output types.
-func mayContainCodexAdditionalContextCandidate(body []byte) bool {
-	if !bytes.Contains(body, []byte("function_call_output")) {
-		return false
-	}
-	return service.JSONMayEscapePlainASCII(body) || bytes.Contains(body, []byte("agent"))
 }
 
 func validCodexPageContext(name, output string) bool {
