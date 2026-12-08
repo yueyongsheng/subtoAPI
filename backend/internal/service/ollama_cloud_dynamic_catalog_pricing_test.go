@@ -74,12 +74,12 @@ func TestGetModelPricing_OpenAIChainUnaffectedByOllamaExclusion(t *testing.T) {
 		wantOut   float64
 	}{
 		// 目录精确命中：gpt-5.4 本尊走目录价卡。
-		{"gpt-5.4", "catalog-exact", 2.5e-6, 1.5e-5},
+		{"gpt-5.4", "yuexiang-base", 8.75e-6, 52.5e-6},
 		// 目录无 gpt-4o 条目：经 OpenAI 链 catch-all 落 DefaultTestModel 目录卡 ——
 		// 该 catch-all 对真实 OpenAI 名必须保持可达。
 		{"gpt-4o", "openai-catch-all", 2.5e-6, 1.5e-5},
-		// gpt-5.5 → 业务静态 GPT-5.4 兜底价（openAIGPT54FallbackPricing，$2.5/$15）。
-		{"gpt-5.5", "static-gpt54-fallback", 2.5e-6, 1.5e-5},
+		// GPT-5.5 keeps its explicit Yuexiang base card, independent of the source catalog.
+		{"gpt-5.5", "yuexiang-base", 17.5e-6, 105e-6},
 	}
 
 	for _, tt := range tests {
@@ -168,7 +168,7 @@ func TestGetModelPricing_TaggedNamesNeverGuessedFromStrippedName(t *testing.T) {
 	// 剥 tag 后精确命中目录的名字仍按基础模型定价。
 	pricing, err := bs.getModelPricingAt("gpt-5.4:latest", ollamaPricingAt)
 	require.NoError(t, err)
-	require.InDelta(t, 2.5e-6, pricing.InputPricePerToken, 1e-12)
+	require.InDelta(t, 8.75e-6, pricing.InputPricePerToken, 1e-12)
 
 	// 带 tag 的 ollama 价卡精确键与无 tag 的 Antigravity 连字符形态不受影响。
 	pricing, err = bs.getModelPricingAt("gpt-oss:20b", ollamaPricingAt)

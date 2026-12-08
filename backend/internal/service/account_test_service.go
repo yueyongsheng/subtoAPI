@@ -520,7 +520,7 @@ func (s *AccountTestService) testModelRoutedResponsesConnection(c *gin.Context, 
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
 	s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
-	return s.testCNProviderAdaptiveResponsesConnection(c, account, testModelID, authToken, prompts...)
+	return s.testCNProviderAdaptiveResponsesConnection(c, account, account.GetMappedModel(testModelID), authToken, prompts...)
 }
 
 // testOllamaCloudAccountConnection probes an Ollama Cloud account's native

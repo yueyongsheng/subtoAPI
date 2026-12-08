@@ -398,6 +398,7 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseIDForCapability(
 	excludedIDs map[int64]struct{},
 	requiredCapability OpenAIEndpointCapability,
 	requireCompact bool,
+	requiredTransports ...OpenAIUpstreamTransport,
 ) (*AccountSelectionResult, error) {
 	if s == nil {
 		return nil, nil
@@ -405,6 +406,14 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseIDForCapability(
 	accountID, account, responseID, store := s.resolveAccountByPreviousResponseIDForCapability(ctx, groupID, previousResponseID, requestedModel, excludedIDs, requiredCapability, requireCompact)
 	if accountID <= 0 || account == nil || store == nil {
 		return nil, nil
+	}
+
+	// Reject an incompatible continuation owner before reserving concurrency.
+	if len(requiredTransports) > 0 {
+		scheduler := &defaultOpenAIAccountScheduler{service: s}
+		if !scheduler.isAccountTransportCompatible(account, requiredTransports[0]) {
+			return nil, nil
+		}
 	}
 
 	result, acquireErr := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)

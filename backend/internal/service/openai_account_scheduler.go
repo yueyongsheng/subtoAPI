@@ -403,6 +403,7 @@ func (s *defaultOpenAIAccountScheduler) attemptPreviousResponseLayer(
 		req.ExcludedIDs,
 		req.RequiredCapability,
 		req.RequireCompact,
+		req.RequiredTransport,
 	)
 	if err != nil {
 		return nil, true, err
@@ -2348,7 +2349,7 @@ func (s *OpenAIGatewayService) selectLegacyAccountByPreviousResponse(
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {
 		return nil, false, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
 	}
-	selection, err := s.selectAccountByPreviousResponseIDForCapability(ctx, groupID, previousResponseID, requestedModel, excludedIDs, requiredCapability, requireCompact)
+	selection, err := s.selectAccountByPreviousResponseIDForCapability(ctx, groupID, previousResponseID, requestedModel, excludedIDs, requiredCapability, requireCompact, requiredTransport)
 	if err != nil {
 		return nil, false, err
 	}

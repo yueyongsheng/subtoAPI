@@ -247,7 +247,7 @@ func TestGatewayServiceRecordUsage_HostedModelAccountsBillByUpstreamModel(t *tes
 		{"ollama_cloud mapped", &Account{ID: 701, Platform: PlatformOllamaCloud, Type: AccountTypeAPIKey}, "glm-5.3", 1000*1e-6 + 100*2e-6},
 		{"cn provider mapped", &Account{ID: 702, Platform: PlatformZhipu, Type: AccountTypeAPIKey}, "glm-5.3", 1000*1e-6 + 100*2e-6},
 		{"cn provider unmapped claude", &Account{ID: 703, Platform: PlatformKimi, Type: AccountTypeAPIKey}, "claude-sonnet-4-5", 0},
-		{"anthropic keeps requested model", &Account{ID: 704, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}, "glm-5.3", 1000*3e-6 + 100*15e-6},
+		{"anthropic keeps requested model", &Account{ID: 704, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}, "glm-5.3", (1000*3e-6 + 100*15e-6) * 3.5},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

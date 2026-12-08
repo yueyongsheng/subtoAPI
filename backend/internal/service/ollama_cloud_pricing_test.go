@@ -182,12 +182,12 @@ func TestGetModelPricing_BedrockCanonicalKeyDoubleEntry(t *testing.T) {
 
 	tagged, err := bs.getModelPricingAt("us.anthropic.claude-sonnet-4-5-20250929-v1:0", ollamaPricingAt)
 	require.NoError(t, err)
-	require.InDelta(t, 1e-6, tagged.InputPricePerToken, 1e-12,
+	require.InDelta(t, 3.5e-6, tagged.InputPricePerToken, 1e-12,
 		"bedrock canonical key with ':0' must hit its own entry, never the stripped one")
 
 	bare, err := bs.getModelPricingAt("us.anthropic.claude-sonnet-4-5-20250929-v1", ollamaPricingAt)
 	require.NoError(t, err)
-	require.InDelta(t, 3e-6, bare.InputPricePerToken, 1e-12,
+	require.InDelta(t, 10.5e-6, bare.InputPricePerToken, 1e-12,
 		"bare bedrock name must hit its own entry")
 }
 
@@ -198,8 +198,8 @@ func TestGetModelPricing_BedrockFallbackFamilyUnaffected(t *testing.T) {
 
 	pricing, err := bs.getModelPricingAt("us.anthropic.claude-sonnet-4-5-20250929-v1:0", ollamaPricingAt)
 	require.NoError(t, err)
-	require.InDelta(t, 3e-6, pricing.InputPricePerToken, 1e-12) // claude-sonnet-4 卡
-	require.InDelta(t, 15e-6, pricing.OutputPricePerToken, 1e-12)
+	require.InDelta(t, 10.5e-6, pricing.InputPricePerToken, 1e-12) // claude-sonnet-4 卡
+	require.InDelta(t, 52.5e-6, pricing.OutputPricePerToken, 1e-12)
 }
 
 // TestChannelPricing_TaggedModelFallsBackToStrippedKey 渠道价路径（B2-① 第 2 条）：

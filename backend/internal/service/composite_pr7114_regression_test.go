@@ -185,7 +185,7 @@ func TestGetModelPricing_ColonTaggedModelsNotShortCircuitedByProductionCatalog(t
 
 	pHaiku, err := bs.getModelPricingAt("claude-haiku-4-5:latest", ollamaPricingAt)
 	require.NoError(t, err)
-	require.InDelta(t, 1.0e-6, pHaiku.InputPricePerToken, 1e-12, "must hit claude-haiku-4-5, not claude-3-haiku family fallback")
+	require.InDelta(t, 3.5e-6, pHaiku.InputPricePerToken, 1e-12, "must hit claude-haiku-4-5, not claude-3-haiku family fallback")
 
 	_, err = bs.getModelPricingAt("gpt-j:6b", ollamaPricingAt)
 	require.ErrorIs(t, err, ErrModelPricingUnavailable, "unpriced tagged gpt-* must fail closed, not bill at gpt-5.4")

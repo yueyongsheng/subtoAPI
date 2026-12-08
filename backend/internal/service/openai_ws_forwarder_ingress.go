@@ -718,7 +718,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				if cacheTurn {
 					items = CloneResponsesWSBridgeReplayItems(items)
 					turnReplayInput, turnReplayInputExists = buildOpenAIWSReplayInputSequenceFromItems(
-						bridgeReplayInput, bridgeReplayInputExists, items, exists, needsBridgeReplay,
+						bridgeReplayInput, bridgeReplayInputExists, items, exists, currentBridgePayload.previousResponseID != "",
 					)
 					turnBytes := ResponsesWSBridgeReplayItemsBytes(turnReplayInput)
 					cacheTurn = history.resize(turnBytes)

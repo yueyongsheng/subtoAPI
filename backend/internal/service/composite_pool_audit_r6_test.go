@@ -50,8 +50,8 @@ func TestCompositePoolPublicAliasBilling_BothChainsBillConcreteModel(t *testing.
 			})
 			require.NoError(t, err)
 			require.NotNil(t, usageRepo.lastLog)
-			// 100k * $5e-6 + 20k * $25e-6 = $1.00
-			require.InDelta(t, 1.0, usageRepo.lastLog.TotalCost, 1e-9, "alias=%s must bill concrete claude-opus-5", publicAlias)
+			// (100k * $5e-6 + 20k * $25e-6) * 3.5 = $3.50 Yuexiang base price.
+			require.InDelta(t, 3.5, usageRepo.lastLog.TotalCost, 1e-9, "alias=%s must bill concrete claude-opus-5", publicAlias)
 		}
 	})
 
