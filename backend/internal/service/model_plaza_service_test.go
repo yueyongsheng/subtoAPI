@@ -499,11 +499,12 @@ func TestListGroups_GeminiCatalogLadderShownWholeRequest(t *testing.T) {
 	require.Len(t, m.Pricing.Intervals, 2)
 	require.Equal(t, "≤200K", m.Pricing.Intervals[0].TierLabel)
 	require.Equal(t, ">200K", m.Pricing.Intervals[1].TierLabel)
-	require.InDelta(t, 2.5e-6, *m.Pricing.Intervals[1].InputPrice, 1e-15)
-	require.InDelta(t, 15e-6, *m.Pricing.Intervals[1].OutputPrice, 1e-15)
+	require.InDelta(t, 2.5e-6*3.5, *m.Pricing.Intervals[1].InputPrice, 1e-15)
+	require.InDelta(t, 15e-6*3.5, *m.Pricing.Intervals[1].OutputPrice, 1e-15)
 	// 官方参考价与实付同源：都来自目录数据的阶梯字段
 	require.NotNil(t, m.OfficialPricing)
 	require.Len(t, m.OfficialPricing.Intervals, 2)
+	require.InDelta(t, 2.5e-6, *m.OfficialPricing.Intervals[1].InputPrice, 1e-15)
 }
 
 func TestListGroups_GroupTokenCardOverridesChannelPricing(t *testing.T) {
@@ -581,4 +582,18 @@ func TestListGroups_TimePricingPassthrough(t *testing.T) {
 	require.InDelta(t, 0.5, m.TimePricing.Periods[0].Multiplier, 1e-12)
 	// 展示单价为标准时段价
 	require.InDelta(t, 0.28e-6, *m.Pricing.InputPrice, 1e-15)
+}
+
+func TestListGroups_GeminiUsesAllowlistWithoutChannelPrices(t *testing.T) {
+	channels := []Channel{{ID: 1, Name: "Gemini", Status: StatusActive, GroupIDs: []int64{10, 11}}}
+	groups := []Group{{ID: 10, Platform: PlatformGemini, RateMultiplier: 4, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"gemini-4-neon", "gemini-unknown-future", "gemini-*"}}}, {ID: 11, Platform: PlatformGemini, RateMultiplier: 3}}
+	svc := newPlazaServiceWithBilling(channels, groups, map[int64]string{10: PlatformGemini, 11: PlatformGemini}, nil)
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Len(t, out[0].Models, 1)
+	model := out[0].Models[0]
+	require.Equal(t, "gemini-4-neon", model.Name)
+	require.InDelta(t, 10.5e-6, *model.Pricing.InputPrice, 1e-15)
+	require.InDelta(t, 3e-6, *model.OfficialPricing.InputPrice, 1e-15)
 }

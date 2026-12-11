@@ -529,10 +529,10 @@ func TestBillingService_Gemini36FlashThinkingTierFallbacksAreBillable(t *testing
 		t.Run(model, func(t *testing.T) {
 			cost, err := svc.CalculateCost(model, tokens, 1)
 			require.NoError(t, err)
-			require.InDelta(t, 0.75, cost.InputCost, 1e-12)
-			require.InDelta(t, 3.75, cost.OutputCost, 1e-12)
-			require.InDelta(t, 0.075, cost.CacheReadCost, 1e-12)
-			require.InDelta(t, 4.575, cost.TotalCost, 1e-12)
+			require.InDelta(t, 0.75*3.5, cost.InputCost, 1e-12)
+			require.InDelta(t, 3.75*3.5, cost.OutputCost, 1e-12)
+			require.InDelta(t, 0.075*3.5, cost.CacheReadCost, 1e-12)
+			require.InDelta(t, 4.575*3.5, cost.TotalCost, 1e-12)
 		})
 	}
 }
@@ -574,10 +574,10 @@ func TestBillingService_Gemini37FlashThinkingTierFallbacksAreBillable(t *testing
 		t.Run(model, func(t *testing.T) {
 			cost, err := svc.CalculateCost(model, tokens, 1)
 			require.NoError(t, err)
-			require.InDelta(t, 0.75, cost.InputCost, 1e-12)
-			require.InDelta(t, 3.75, cost.OutputCost, 1e-12)
-			require.InDelta(t, 0.075, cost.CacheReadCost, 1e-12)
-			require.InDelta(t, 4.575, cost.TotalCost, 1e-12)
+			require.InDelta(t, 0.75*3.5, cost.InputCost, 1e-12)
+			require.InDelta(t, 3.75*3.5, cost.OutputCost, 1e-12)
+			require.InDelta(t, 0.075*3.5, cost.CacheReadCost, 1e-12)
+			require.InDelta(t, 4.575*3.5, cost.TotalCost, 1e-12)
 		})
 	}
 }
@@ -619,10 +619,10 @@ func TestBillingService_Gemini38FlashThinkingTierFallbacksAreBillable(t *testing
 		t.Run(model, func(t *testing.T) {
 			cost, err := svc.CalculateCost(model, tokens, 1)
 			require.NoError(t, err)
-			require.InDelta(t, 0.75, cost.InputCost, 1e-12)
-			require.InDelta(t, 3.75, cost.OutputCost, 1e-12)
-			require.InDelta(t, 0.075, cost.CacheReadCost, 1e-12)
-			require.InDelta(t, 4.575, cost.TotalCost, 1e-12)
+			require.InDelta(t, 0.75*3.5, cost.InputCost, 1e-12)
+			require.InDelta(t, 3.75*3.5, cost.OutputCost, 1e-12)
+			require.InDelta(t, 0.075*3.5, cost.CacheReadCost, 1e-12)
+			require.InDelta(t, 4.575*3.5, cost.TotalCost, 1e-12)
 		})
 	}
 }
@@ -641,9 +641,9 @@ func TestDefaultPricingIncludesGemini36FlashRates(t *testing.T) {
 		t.Run(model, func(t *testing.T) {
 			pricing, err := billingSvc.GetModelPricing(model)
 			require.NoError(t, err)
-			require.InDelta(t, 0.75e-6, pricing.InputPricePerToken, 1e-12)
-			require.InDelta(t, 3.75e-6, pricing.OutputPricePerToken, 1e-12)
-			require.InDelta(t, 0.075e-6, pricing.CacheReadPricePerToken, 1e-12)
+			require.InDelta(t, 0.75e-6*3.5, pricing.InputPricePerToken, 1e-12)
+			require.InDelta(t, 3.75e-6*3.5, pricing.OutputPricePerToken, 1e-12)
+			require.InDelta(t, 0.075e-6*3.5, pricing.CacheReadPricePerToken, 1e-12)
 		})
 	}
 }
@@ -691,10 +691,10 @@ func TestBillingService_Gemini4ArgonFallbacksAreBillable(t *testing.T) {
 		t.Run(tc.model, func(t *testing.T) {
 			cost, err := svc.CalculateCost(tc.model, tokens, 1)
 			require.NoError(t, err)
-			require.InDelta(t, tc.input, cost.InputCost, 1e-12)
-			require.InDelta(t, tc.output, cost.OutputCost, 1e-12)
-			require.InDelta(t, tc.read, cost.CacheReadCost, 1e-12)
-			require.InDelta(t, tc.input+tc.output+tc.read, cost.TotalCost, 1e-12)
+			require.InDelta(t, tc.input*3.5, cost.InputCost, 1e-12)
+			require.InDelta(t, tc.output*3.5, cost.OutputCost, 1e-12)
+			require.InDelta(t, tc.read*3.5, cost.CacheReadCost, 1e-12)
+			require.InDelta(t, (tc.input+tc.output+tc.read)*3.5, cost.TotalCost, 1e-12)
 		})
 	}
 }
@@ -752,10 +752,10 @@ func TestBillingService_Gemini4HydrogenFallbackIsBillable(t *testing.T) {
 		t.Run(tc.model+"/"+tc.serviceTier, func(t *testing.T) {
 			cost, err := svc.CalculateCostWithServiceTier(tc.model, tokens, 1, tc.serviceTier)
 			require.NoError(t, err)
-			require.InDelta(t, tc.input, cost.InputCost, 1e-12)
-			require.InDelta(t, tc.output, cost.OutputCost, 1e-12)
-			require.InDelta(t, tc.read, cost.CacheReadCost, 1e-12)
-			require.InDelta(t, tc.input+tc.output+tc.read, cost.TotalCost, 1e-12)
+			require.InDelta(t, tc.input*3.5, cost.InputCost, 1e-12)
+			require.InDelta(t, tc.output*3.5, cost.OutputCost, 1e-12)
+			require.InDelta(t, tc.read*3.5, cost.CacheReadCost, 1e-12)
+			require.InDelta(t, (tc.input+tc.output+tc.read)*3.5, cost.TotalCost, 1e-12)
 		})
 	}
 }

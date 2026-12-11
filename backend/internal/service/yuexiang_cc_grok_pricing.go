@@ -4,15 +4,22 @@ import "strings"
 
 const yuexiangTextBasePriceMultiplier = 3.5
 
-// applyYuexiangCCGrokBasePricePolicy applies the public markup after the normal
+// applyYuexiangTextBasePricePolicy applies the public markup after the normal
 // dynamic/fallback token price has resolved. Explicit channel and group prices
 // are layered later and therefore remain authoritative.
-func applyYuexiangCCGrokBasePricePolicy(model string, pricing *ModelPricing) *ModelPricing {
-	if pricing == nil || !isYuexiangCCGrokTokenModel(model) {
+func applyYuexiangTextBasePricePolicy(model string, pricing *ModelPricing) *ModelPricing {
+	if pricing == nil {
+		return nil
+	}
+	gemini := isGeminiTextPricingModel(model)
+	if !gemini && !isYuexiangCCGrokTokenModel(model) {
 		return pricing
 	}
 
 	cloned := *pricing
+	if gemini {
+		cloned.geminiSourcePricing = pricing
+	}
 	cloned.InputPricePerToken *= yuexiangTextBasePriceMultiplier
 	cloned.InputPricePerTokenPriority *= yuexiangTextBasePriceMultiplier
 	cloned.OutputPricePerToken *= yuexiangTextBasePriceMultiplier
@@ -29,4 +36,41 @@ func applyYuexiangCCGrokBasePricePolicy(model string, pricing *ModelPricing) *Mo
 func isYuexiangCCGrokTokenModel(model string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(model))
 	return strings.Contains(normalized, "claude") || isGrokUnknownTextFamilyModel(normalized)
+}
+
+// Gemini text generators can accept multimodal inputs. Products with their own
+// output or non-generation pricing stay on their original price cards.
+func isGeminiTextPricingModel(model string) bool {
+	name := lastSegment(strings.ToLower(strings.TrimSpace(model)))
+	if !strings.HasPrefix(name, "gemini-") || isGeminiImageOutputModel(name) {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(name, func(r rune) bool { return r == '-' || r == '_' || r == ':' }) {
+		switch part {
+		case "embedding", "embeddings", "audio", "tts", "voice", "live", "image", "video", "robotics", "computer", "search", "music", "transcription", "transcribe":
+			return false
+		}
+	}
+	return true
+}
+
+// Only documented aliases inherit a fallback. An unknown Gemini variant must
+// have its own catalog price before it can use token billing.
+func geminiTextFallbackModel(model string) string {
+	name := lastSegment(strings.ToLower(strings.TrimSpace(model)))
+	for _, minor := range []string{"1", "6", "7", "8"} {
+		if rest, ok := strings.CutPrefix(name, "gemini-3-"+minor+"-"); ok {
+			name = "gemini-3." + minor + "-" + rest
+			break
+		}
+	}
+	switch name {
+	case "gemini-4-argon-cyber":
+		return "gemini-4-argon-cyber-permissive"
+	case "gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools", "gemini-3.1-pro-high", "gemini-3.1-pro-medium", "gemini-3.1-pro-low":
+		return "gemini-3.1-pro"
+	case "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low":
+		return "gemini-4-hydrogen"
+	}
+	return normalizeGeminiThinkingTierAlias(name)
 }

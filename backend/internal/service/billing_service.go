@@ -96,6 +96,8 @@ type BillingCache interface {
 
 // ModelPricing 模型价格配置（per-token价格，与LiteLLM格式一致）
 type ModelPricing struct {
+	// Retain the unmarked Gemini card for supplier estimates and official price displays.
+	geminiSourcePricing *ModelPricing
 	// UltrafastMultiplier is model-owned and independent of operator Fast pricing.
 	UltrafastMultiplier                float64
 	InputPricePerToken                 float64 // 每token输入价格 (USD)
@@ -578,6 +580,10 @@ func (s *BillingService) initFallbackPricing() {
 		CacheReadPricePerToken: 0.2e-6,
 		SupportsCacheBreakdown: false,
 	}
+
+	s.fallbackPrices["gemini-4-neon"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken: 3e-6, OutputPricePerToken: 15e-6, CacheReadPricePerToken: 0.15e-6,
+	}, 1.8)
 
 	// Gemini 4 Hydrogen (Google AI pricing: $1.50 input / $7.50 output /
 	// $0.075 cached input per MTok; Priority is 1.8x). One rate covers every
@@ -1635,6 +1641,10 @@ func (s *BillingService) HasIdentifiedPositiveTokenPricing(model string) bool {
 	if model == "" {
 		return false
 	}
+	if isGeminiTextPricingModel(model) {
+		_, err := s.GetModelPricing(model)
+		return err == nil
+	}
 	if s.pricingService != nil {
 		if pricing := s.pricingService.GetIdentifiedModelPricing(model); pricing != nil && !pricing.TokenPricingAbsent {
 			return pricing.InputCostPerToken > 0 || pricing.OutputCostPerToken > 0
@@ -1712,10 +1722,11 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 		return s.applyModelSpecificPricingPolicyEx(model, pricing, true, pricingAt), nil
 	}
 
+	geminiText := isGeminiTextPricingModel(model)
 	// 1. 优先从动态价格服务获取
 	if s.pricingService != nil {
 		var litellmPricing *LiteLLMModelPricing
-		if identifiedOnly {
+		if identifiedOnly || geminiText {
 			litellmPricing = s.pricingService.GetIdentifiedModelPricing(model)
 		} else {
 			litellmPricing = s.pricingService.GetModelPricing(model)
@@ -1725,7 +1736,7 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 		// 无 fallback 则 fail-closed（ErrModelPricingUnavailable）。
 		// 图片计费路径（getDefaultImagePrice / getImageUnitPrice）直接读
 		// PricingService，不受影响。
-		if litellmPricing != nil && litellmPricing.TokenPricingAbsent {
+		if litellmPricing != nil && (litellmPricing.TokenPricingAbsent || (geminiText && (litellmPricing.InputCostPerToken <= 0 || litellmPricing.OutputCostPerToken <= 0))) {
 			litellmPricing = nil
 		}
 		if litellmPricing != nil {
@@ -1758,13 +1769,15 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 				ImageCacheReadPricePerToken:   litellmPricing.CacheReadInputImageTokenCost,
 				ImageOutputPricePerToken:      litellmPricing.OutputCostPerImageToken,
 			}, true, pricingAt)
-			return applyYuexiangCCGrokBasePricePolicy(model, pricing), nil
+			return applyYuexiangTextBasePricePolicy(model, pricing), nil
 		}
 	}
 
 	// 2. 使用硬编码回退价格
 	var fallback *ModelPricing
-	if identifiedOnly {
+	if geminiText {
+		fallback = s.fallbackPrices[geminiTextFallbackModel(model)]
+	} else if identifiedOnly {
 		fallback = s.fallbackPrices[model]
 	} else {
 		fallback = s.getFallbackPricing(model)
@@ -1775,7 +1788,7 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 		if _, seen := s.fallbackWarnSeen.LoadOrStore(model, struct{}{}); !seen {
 			log.Printf("[Billing] Using fallback pricing for model: %s", model)
 		}
-		return applyYuexiangCCGrokBasePricePolicy(model, s.applyModelSpecificPricingPolicyEx(model, fallback, true, pricingAt)), nil
+		return applyYuexiangTextBasePricePolicy(model, s.applyModelSpecificPricingPolicyEx(model, fallback, true, pricingAt)), nil
 	}
 
 	return nil, fmt.Errorf("%w for model: %s", ErrModelPricingUnavailable, model)

@@ -35,9 +35,10 @@ func TestApplyYuexiangCCGrokBasePricePolicyScalesEveryTokenPrice(t *testing.T) {
 		"projects/p/publishers/anthropic/models/claude-opus-6@20270101",
 		"grok-5-preview",
 		"xai/grok-5-preview",
+		"publishers/google/models/gemini-5-future",
 	} {
 		t.Run(model, func(t *testing.T) {
-			got := applyYuexiangCCGrokBasePricePolicy(model, base)
+			got := applyYuexiangTextBasePricePolicy(model, base)
 			require.NotSame(t, base, got)
 			require.Equal(t, 3.5, got.InputPricePerToken)
 			require.Equal(t, 7.0, got.InputPricePerTokenPriority)
@@ -72,16 +73,17 @@ func TestApplyYuexiangCCGrokBasePricePolicyExcludesNonTextModels(t *testing.T) {
 		"grok-voice-latest",
 		"grok-web-search",
 		"grok-x-search",
+		"gemini-3-pro-image-preview", "gemini-live-2.5", "gemini-embedding-2", "gemini-3-native-audio", "gemini-3-tts",
 	} {
 		t.Run(model, func(t *testing.T) {
-			require.Same(t, base, applyYuexiangCCGrokBasePricePolicy(model, base))
+			require.Same(t, base, applyYuexiangTextBasePricePolicy(model, base))
 		})
 	}
-	require.Nil(t, applyYuexiangCCGrokBasePricePolicy("claude-sonnet-6", nil))
+	require.Nil(t, applyYuexiangTextBasePricePolicy("claude-sonnet-6", nil))
 }
 
 func TestGetModelPricingAppliesYuexiangPolicyToDynamicClaudeAndGrok(t *testing.T) {
-	for _, model := range []string{"claude-sonnet-6-preview", "grok-5-preview"} {
+	for _, model := range []string{"claude-sonnet-6-preview", "grok-5-preview", "gemini-5-future"} {
 		t.Run(model, func(t *testing.T) {
 			remote := &LiteLLMModelPricing{
 				InputCostPerToken:                   1e-6,
@@ -140,6 +142,7 @@ func TestGetModelPricingAppliesYuexiangPolicyToFallbacks(t *testing.T) {
 		{"claude-sonnet-4", 10.5e-6, 52.5e-6, 13.125e-6, 1.05e-6},
 		{"claude-opus-4.6", 17.5e-6, 87.5e-6, 21.875e-6, 1.75e-6},
 		{"claude-3-haiku", 0.875e-6, 4.375e-6, 1.05e-6, 0.105e-6},
+		{"gemini-4-neon", 10.5e-6, 52.5e-6, 0, 0.525e-6},
 		{"grok-4.5", 7e-6, 21e-6, 0, 1.05e-6},
 		{"grok-4.6", 7e-6, 21e-6, 0, 1.75e-6},
 		{"grok-5-preview", 7e-6, 21e-6, 0, 1.75e-6},
@@ -194,4 +197,21 @@ func TestYuexiangCCGrokChannelOverridesAndPublishedPricesUseLiveBilling(t *testi
 	require.NoError(t, err)
 	require.InDelta(t, 8.75e-6, gpt.InputPricePerToken, 1e-12)
 	require.InDelta(t, 52.5e-6, gpt.OutputPricePerToken, 1e-12)
+}
+
+func TestGeminiIncompleteOrUnidentifiedPrice(t *testing.T) {
+	ps := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
+		"gemini-4-neon":         {InputCostPerToken: 1e-9},
+		"gemini-4-hydrogen-new": {OutputCostPerToken: 1e-6},
+		"gpt-5.4":               {InputCostPerToken: 1e-6, OutputCostPerToken: 2e-6},
+	}}
+	bs := NewBillingService(&config.Config{}, ps)
+	known, err := bs.GetModelPricing("gemini-4-neon")
+	require.NoError(t, err)
+	require.InDelta(t, 10.5e-6, known.InputPricePerToken, 1e-15)
+	for _, model := range []string{"gemini-4-hydrogen-new", "gemini-4-argon-future", "gemini-sonnet", "gemini-future"} {
+		_, err := bs.GetModelPricing(model)
+		require.ErrorIs(t, err, ErrModelPricingUnavailable, model)
+		require.False(t, bs.HasIdentifiedPositiveTokenPricing(model), model)
+	}
 }

@@ -115,6 +115,11 @@ func (s *BillingService) ResolveContextPricingSchedule(ctx context.Context, reso
 	probe := func(tokens UsageTokens) (*CostBreakdown, error) {
 		r := req
 		r.Tokens = tokens
+		if in.Group == nil && resolved.BasePricing != nil && resolved.BasePricing.geminiSourcePricing != nil {
+			source := *resolved
+			source.BasePricing = resolved.BasePricing.geminiSourcePricing
+			return s.CalculateCostUnified(s.tokenCostInput(r, &source))
+		}
 		return s.CalculateTokenCostForRequest(r)
 	}
 

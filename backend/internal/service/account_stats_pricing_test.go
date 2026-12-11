@@ -1236,3 +1236,15 @@ func newTestChannelServiceForStats(t *testing.T, channel *Channel, groupID int64
 	cs.cache.Store(cache)
 	return cs
 }
+
+func TestGeminiBillingSeparatesCustomerChargeFromAccountCost(t *testing.T) {
+	bs := newTestBillingService()
+	tokens := UsageTokens{InputTokens: 10000, OutputTokens: 2000, CacheReadTokens: 1000}
+	charge, err := bs.CalculateCost("gemini-4-neon", tokens, 4)
+	require.NoError(t, err)
+	cost := tryModelFilePricing(bs, "gemini-4-neon", tokens, "", time.Time{}, true)
+	require.NotNil(t, cost)
+	require.InDelta(t, 0.06015, *cost, 1e-12)
+	require.InDelta(t, 0.210525, charge.TotalCost, 1e-12)
+	require.InDelta(t, 0.8421, charge.ActualCost, 1e-12)
+}

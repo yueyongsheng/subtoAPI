@@ -43,30 +43,37 @@ func resolveAccountStatsCost(
 	if len(reasoningEfforts) > 0 {
 		reasoningEffort = reasoningEfforts[0]
 	}
-	if channelService == nil || upstreamModel == "" {
+	if upstreamModel == "" {
 		return nil
 	}
-	channel, err := channelService.GetChannelForGroup(ctx, groupID)
-	if err != nil || channel == nil {
-		return nil
-	}
-
-	platform := channelService.GetGroupPlatform(ctx, groupID)
-
-	// 优先级 1：自定义规则（始终尝试）
-	if cost := tryCustomRules(channel, accountID, groupID, platform, upstreamModel, tokens, requestCount, reasoningEffort); cost != nil {
-		return cost
-	}
-
-	// 优先级 2：渠道开启"应用模型定价到账号统计"时，直接使用客户计费（倍率前）
-	if channel.ApplyPricingToAccountStats {
-		cost := totalCost
-		if cost <= 0 {
+	var channel *Channel
+	if channelService != nil {
+		var err error
+		channel, err = channelService.GetChannelForGroup(ctx, groupID)
+		if err != nil {
 			return nil
 		}
-		return &cost
 	}
+	if channel != nil {
+		platform := channelService.GetGroupPlatform(ctx, groupID)
 
+		// 优先级 1：自定义规则（始终尝试）
+		if cost := tryCustomRules(channel, accountID, groupID, platform, upstreamModel, tokens, requestCount, reasoningEffort); cost != nil {
+			return cost
+		}
+
+		// 优先级 2：渠道开启"应用模型定价到账号统计"时，直接使用客户计费（倍率前）
+		if channel.ApplyPricingToAccountStats {
+			cost := totalCost
+			if cost <= 0 {
+				return nil
+			}
+			return &cost
+		}
+
+	} else if !isGeminiTextPricingModel(upstreamModel) {
+		return nil
+	}
 	// 优先级 3：模型定价文件（LiteLLM）默认价格
 	if billingService != nil {
 		cost := tryModelFilePricing(billingService, upstreamModel, tokens, serviceTier, pricingAt, longContextPricingEnabled, reasoningEffort)
@@ -93,6 +100,9 @@ func tryModelFilePricing(billingService *BillingService, model string, tokens Us
 	// 无分组的解析结果默认开启长上下文，CostInput.LongContextBillingEnabled=false 无法否决，
 	// 因此直接覆写解析结果。
 	resolved.longContextPricingEnabled = longContextPricingEnabled
+	if p := resolved.BasePricing; p != nil && p.geminiSourcePricing != nil {
+		resolved.BasePricing = p.geminiSourcePricing
+	}
 	breakdown, err := billingService.CalculateCostUnified(CostInput{
 		Ctx:             context.Background(),
 		Model:           model,

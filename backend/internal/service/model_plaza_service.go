@@ -171,8 +171,21 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 				idx = make(map[modelKey]int, len(supported))
 				modelIdx[gid] = idx
 			}
-			for j := range supported {
-				m := supported[j]
+			models := supported
+			group := groupEnt[gid]
+			// An unrestricted channel with no model rows inherits the Gemini group's explicit inventory.
+			if len(models) == 0 && !ch.RestrictModels && group.Platform == PlatformGemini && group.ModelAllowlistEnabled() && s.billingService != nil {
+				for _, name := range group.ModelAllowlist.Models {
+					if !isGeminiTextPricingModel(name) || strings.Contains(name, "*") {
+						continue
+					}
+					price, err := s.billingService.GetModelPricing(name)
+					if err == nil && price.InputPricePerToken > 0 && price.OutputPricePerToken > 0 {
+						models = append(models, SupportedModel{Name: name, Platform: PlatformGemini})
+					}
+				}
+			}
+			for _, m := range models {
 				if pg.Platform == PlatformComposite {
 					if !isConcreteRequestPlatform(m.Platform) {
 						continue
@@ -359,6 +372,9 @@ func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName
 	}
 	var result *PlazaOfficialPricing
 	if mp, err := s.billingService.GetModelPricing(modelName); err == nil && mp != nil {
+		if mp.geminiSourcePricing != nil {
+			mp = mp.geminiSourcePricing
+		}
 		result = &PlazaOfficialPricing{
 			InputPrice:      nonZeroPtr(mp.InputPricePerToken),
 			OutputPrice:     nonZeroPtr(mp.OutputPricePerToken),

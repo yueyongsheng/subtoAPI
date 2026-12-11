@@ -375,7 +375,7 @@ func TestGeminiCachedContentStoragePricingAndSurcharge(t *testing.T) {
 		Usage:                  ClaudeUsage{InputTokens: 10000},
 		CacheStorageTokenHours: tokenHours,
 	}, apiKey, "gemini-3.8-flash", 2, 2, time.Now())
-	inputCost := 10000 * 0.00000075
+	inputCost := 10000 * 0.00000075 * 3.5
 	require.InDelta(t, inputCost+storage, cost.TotalCost, 1e-12)
 	require.InDelta(t, (inputCost+storage)*2, cost.ActualCost, 1e-12)
 
@@ -404,9 +404,9 @@ func TestUpstreamPriceMultiplierScalesTokenCostOnly(t *testing.T) {
 		cacheTokens  = 5000
 		tokenHours   = 20000.0
 	)
-	baseInput := inputTokens * 0.00000075
-	baseOutput := outputTokens * 0.00000375
-	baseCacheRead := cacheTokens * 0.000000075
+	baseInput := inputTokens * 0.00000075 * 3.5
+	baseOutput := outputTokens * 0.00000375 * 3.5
+	baseCacheRead := cacheTokens * 0.000000075 * 3.5
 	storage := tokenHours * 0.000001
 
 	cost := gateway.calculateRecordUsageCost(context.Background(), &ForwardResult{
@@ -466,7 +466,7 @@ func TestUpstreamPriceMultiplierSkipsConfiguredPricing(t *testing.T) {
 	cost = gateway.calculateRecordUsageCost(context.Background(), &ForwardResult{
 		Model: "gemini-3.7-flash", Usage: usage, UpstreamPriceMultiplier: 1.1,
 	}, defaultPriced, "gemini-3.7-flash", 1, 1, time.Now())
-	require.InDelta(t, (inputTokens*0.00000075+outputTokens*0.00000375)*1.1, cost.TotalCost, 1e-12)
+	require.InDelta(t, (inputTokens*0.00000075+outputTokens*0.00000375)*3.5*1.1, cost.TotalCost, 1e-12)
 }
 
 func TestApplyUpstreamPriceFactorTokenModeOnly(t *testing.T) {
@@ -508,7 +508,7 @@ func TestGeminiCachedContentStorageCostInAccountStats(t *testing.T) {
 		{name: "no_channel", tokens: inputTokens, wantStats: officialInput + storage},
 		{name: "model_file_pricing", channel: &Channel{ID: 1, Status: StatusActive}, tokens: inputTokens, wantStats: officialInput + storage},
 		{name: "apply_pricing_to_account_stats", channel: &Channel{ID: 1, Status: StatusActive, ApplyPricingToAccountStats: true},
-			tokens: inputTokens, wantStats: officialInput + storage},
+			tokens: inputTokens, wantStats: officialInput*3.5 + storage},
 		{name: "custom_rule", channel: &Channel{ID: 1, Status: StatusActive, AccountStatsPricingRules: []AccountStatsPricingRule{{
 			GroupIDs: []int64{groupID},
 			Pricing:  []ChannelModelPricing{{Models: []string{model}, InputPrice: testPtrFloat64(rulePrice)}},
@@ -542,9 +542,9 @@ func TestGeminiCachedContentStorageCostInAccountStats(t *testing.T) {
 			log := usageRepo.lastLog
 			require.NotNil(t, log)
 
-			wantTotal := float64(tc.tokens)*inputPrice + storage
+			wantTotal := float64(tc.tokens)*inputPrice*3.5 + storage
 			require.InDelta(t, wantTotal, log.TotalCost, 1e-12)
-			require.InDelta(t, wantTotal*groupRate, log.ActualCost, 1e-12, "售价 = 官方价 × 分组倍率")
+			require.InDelta(t, wantTotal*groupRate, log.ActualCost, 1e-12, "售价 =（Token 基础费 + 存储费）× 分组倍率")
 
 			statsCost := log.TotalCost
 			if log.AccountStatsCost != nil {

@@ -36,13 +36,13 @@ func TestGeminiCarbonFallbackBilling(t *testing.T) {
 		t.Run(model, func(t *testing.T) {
 			cost, err := svc.CalculateCost(model, tokens, 1)
 			require.NoError(t, err)
-			require.InDelta(t, 2, cost.InputCost, 1e-12)
-			require.InDelta(t, 10, cost.OutputCost, 1e-12)
-			require.InDelta(t, 0.1, cost.CacheReadCost, 1e-12)
-			require.InDelta(t, 12.1, cost.TotalCost, 1e-12)
+			require.InDelta(t, 2*3.5, cost.InputCost, 1e-12)
+			require.InDelta(t, 10*3.5, cost.OutputCost, 1e-12)
+			require.InDelta(t, 0.1*3.5, cost.CacheReadCost, 1e-12)
+			require.InDelta(t, 12.1*3.5, cost.TotalCost, 1e-12)
 			priority, err := svc.CalculateCostWithServiceTier(model, tokens, 1, "priority")
 			require.NoError(t, err)
-			require.InDelta(t, 12.1*1.8, priority.TotalCost, 1e-12)
+			require.InDelta(t, 12.1*1.8*3.5, priority.TotalCost, 1e-12)
 			require.Zero(t, svc.CacheStoragePricePerTokenHour(model))
 		})
 	}
