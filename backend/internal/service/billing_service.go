@@ -1620,6 +1620,10 @@ func (s *BillingService) HasIdentifiedTokenPricing(model string) bool {
 	if model == "" {
 		return false
 	}
+	if isGeminiTextPricingModel(model) {
+		_, err := s.GetModelPricing(model)
+		return err == nil
+	}
 	if s.pricingService != nil {
 		// 仅有图片价的条目不能用于 token 计费，口径与 GetModelPricing 保持一致。
 		if pricing := s.pricingService.GetIdentifiedModelPricing(model); pricing != nil && !pricing.TokenPricingAbsent {
@@ -1736,7 +1740,7 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 		// 无 fallback 则 fail-closed（ErrModelPricingUnavailable）。
 		// 图片计费路径（getDefaultImagePrice / getImageUnitPrice）直接读
 		// PricingService，不受影响。
-		if litellmPricing != nil && (litellmPricing.TokenPricingAbsent || (geminiText && (litellmPricing.InputCostPerToken <= 0 || litellmPricing.OutputCostPerToken <= 0))) {
+		if litellmPricing != nil && (litellmPricing.TokenPricingAbsent || (geminiText && !completeGeminiTokenPricing(litellmPricing))) {
 			litellmPricing = nil
 		}
 		if litellmPricing != nil {

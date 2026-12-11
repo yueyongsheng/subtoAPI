@@ -74,3 +74,8 @@ func geminiTextFallbackModel(model string) string {
 	}
 	return normalizeGeminiThinkingTierAlias(name)
 }
+
+func completeGeminiTokenPricing(price *LiteLLMModelPricing) bool {
+	return price.InputCostPerToken > 0 && price.OutputCostPerToken > 0 &&
+		(!price.SupportsPromptCaching || price.CacheReadInputTokenCost > 0)
+}

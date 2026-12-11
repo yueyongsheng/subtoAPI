@@ -201,17 +201,19 @@ func TestYuexiangCCGrokChannelOverridesAndPublishedPricesUseLiveBilling(t *testi
 
 func TestGeminiIncompleteOrUnidentifiedPrice(t *testing.T) {
 	ps := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
-		"gemini-4-neon":         {InputCostPerToken: 1e-9},
-		"gemini-4-hydrogen-new": {OutputCostPerToken: 1e-6},
-		"gpt-5.4":               {InputCostPerToken: 1e-6, OutputCostPerToken: 2e-6},
+		"gemini-4-neon":           {InputCostPerToken: 1e-9},
+		"gemini-incomplete-cache": {InputCostPerToken: 1e-6, OutputCostPerToken: 2e-6, SupportsPromptCaching: true},
+		"gemini-4-hydrogen-new":   {OutputCostPerToken: 1e-6},
+		"gpt-5.4":                 {InputCostPerToken: 1e-6, OutputCostPerToken: 2e-6},
 	}}
 	bs := NewBillingService(&config.Config{}, ps)
 	known, err := bs.GetModelPricing("gemini-4-neon")
 	require.NoError(t, err)
 	require.InDelta(t, 10.5e-6, known.InputPricePerToken, 1e-15)
-	for _, model := range []string{"gemini-4-hydrogen-new", "gemini-4-argon-future", "gemini-sonnet", "gemini-future"} {
+	for _, model := range []string{"gemini-4-hydrogen-new", "gemini-4-argon-future", "gemini-incomplete-cache", "gemini-sonnet", "gemini-future"} {
 		_, err := bs.GetModelPricing(model)
 		require.ErrorIs(t, err, ErrModelPricingUnavailable, model)
 		require.False(t, bs.HasIdentifiedPositiveTokenPricing(model), model)
+		require.False(t, bs.HasIdentifiedTokenPricing(model), model)
 	}
 }

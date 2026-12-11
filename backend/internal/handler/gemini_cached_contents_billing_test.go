@@ -449,7 +449,7 @@ func TestGeminiCachedContentsCreate_ChargesInputAndStorage(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	totals := env.waitForUsage(t, 1)
 	require.Len(t, totals, 1)
-	require.InDelta(t, cachedBillingTokens*cachedBillingInputPrice+cachedBillingTokens*cachedBillingStoragePrice*24, totals[0], 1e-9)
+	require.InDelta(t, cachedBillingTokens*cachedBillingInputPrice*3.5+cachedBillingTokens*cachedBillingStoragePrice*24, totals[0], 1e-9)
 	require.Len(t, env.repo.records, 1)
 	for _, record := range env.repo.records {
 		require.False(t, record.ExpireTime.After(time.Now().Add(24*time.Hour)), "本地到期时间不超过请求的有效期")
@@ -468,7 +468,7 @@ func TestGeminiCachedContentsCreate_UnaffordableStorageDeletesUpstreamAndBillsIn
 	require.Empty(t, env.repo.records, "不登记缓存")
 	totals := env.waitForUsage(t, 1)
 	require.Len(t, totals, 1)
-	require.InDelta(t, cachedBillingTokens*cachedBillingInputPrice, totals[0], 1e-9, "只收已发生的缓存 token 输入费")
+	require.InDelta(t, cachedBillingTokens*cachedBillingInputPrice*3.5, totals[0], 1e-9, "只收已发生的缓存 token 输入费")
 }
 
 func TestGeminiCachedContentsCreate_UnusableUpstreamResponseCleansUpWithoutRetry(t *testing.T) {
