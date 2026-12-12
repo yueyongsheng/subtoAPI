@@ -46,10 +46,16 @@ func NormalizeOpenAICompatRequestedModel(model string) string {
 }
 
 func applyOpenAICompatModelNormalization(req *apicompat.AnthropicRequest) {
-	if req != nil && (openai.GPT63ModelID(req.Model) != "" || openai.GPT62ModelID(req.Model) != "" || openai.IsGPT61SolModelSpelling(req.Model) || openai.IsGPT61TerraModelSpelling(req.Model)) {
+	if req != nil {
 		canonical := openai.CanonicalizeOpenAIModelAliasSpelling(req.Model)
-		baseModel := NormalizeOpenAICompatRequestedModel(req.Model)
-		if effort, ok := strings.CutPrefix(canonical, baseModel+"-"); ok && isOpenAIGPT6EffortSuffix(effort) {
+		baseModel := "gpt-6.1-sol"
+		if id := openai.AstraSolModelID(req.Model); id != "" {
+			baseModel = id
+		}
+		if openai.IsGPT61TerraModelSpelling(req.Model) {
+			baseModel = "gpt-6.1-terra"
+		}
+		if effort, ok := strings.CutPrefix(canonical, baseModel+"-"); ok && isOpenAICompatGPT61SolEffortAlias(effort) {
 			req.Model = baseModel
 			if req.OutputConfig == nil {
 				req.OutputConfig = &apicompat.AnthropicOutputConfig{}
