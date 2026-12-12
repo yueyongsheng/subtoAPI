@@ -9,6 +9,7 @@ const (
 )
 
 var yuexiangOpenAIChargedModels = [...]string{
+	"gpt-6.3-astra",
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
 	"gpt-6-astra",
@@ -39,7 +40,8 @@ func yuexiangOpenAIModelPricing(model string) (*ModelPricing, bool) {
 	var input, output, cacheWrite, cacheRead float64
 	var cacheWrite12h *float64
 	switch model {
-	case "gpt-6.2-astra":
+	// Both official Standard cards are $8/$40/$10/$0.40/$20 per million.
+	case "gpt-6.3-astra", "gpt-6.2-astra":
 		input, output, cacheWrite, cacheRead = 28e-6, 140e-6, 35e-6, 1.4e-6
 		price := 70e-6
 		cacheWrite12h = &price

@@ -655,7 +655,7 @@ func (s *BillingService) initFallbackPricing() {
 		LongContextInputMultiplier:         2,
 		LongContextOutputMultiplier:        1.5,
 	}
-	for _, id := range []string{"gpt-6.2-astra", "gpt-6.2-sol"} {
+	for _, id := range []string{openai.GPT63Astra, "gpt-6.2-astra", "gpt-6.2-sol"} {
 		s.fallbackPrices[id], _ = yuexiangOpenAIModelPricing(id)
 	}
 	s.fallbackPrices["gpt-6.1-sol"] = &ModelPricing{
@@ -1507,7 +1507,7 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	// OpenAI（GPT-5 / Codex 族）：仅匹配已知型号，避免未知 OpenAI 型号误计价。
 	if normalized := normalizeKnownOpenAICodexModel(modelLower); normalized != "" {
 		switch normalized {
-		case "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna":
+		case openai.GPT63Astra, "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna":
 			return s.fallbackPrices[normalized]
 		case "gpt-6-astra":
 			return s.fallbackPrices["gpt-6-astra"]
@@ -1718,7 +1718,7 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 	// 标准化模型名称（转小写）
 	model = strings.ToLower(model)
 	canonicalModel := canonicalizeOpenAIModelAliasSpelling(model)
-	if strings.HasPrefix(canonicalModel, "gpt-6") && canonicalModel != "gpt-6-astra" && canonicalModel != "gpt-6-sol" && !openai.IsGPT61SolModelSpelling(canonicalModel) && !openai.IsGPT61TerraModelSpelling(canonicalModel) && !openai.IsGPT62ModelSpelling(canonicalModel) {
+	if strings.HasPrefix(canonicalModel, "gpt-6") && canonicalModel != "gpt-6-astra" && canonicalModel != "gpt-6-sol" && !openai.IsGPT61SolModelSpelling(canonicalModel) && !openai.IsGPT61TerraModelSpelling(canonicalModel) && openai.AstraSolModelID(canonicalModel) == "" {
 		return nil, fmt.Errorf("%w for model: %s", ErrModelPricingUnavailable, model)
 	}
 	// 悦享公开 OpenAI 收费模型使用精确允许列表和统一基础价格。
@@ -1756,7 +1756,7 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 				InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
 				OutputPricePerToken:                litellmPricing.OutputCostPerToken,
 				OutputPricePerTokenPriority:        litellmPricing.OutputCostPerTokenPriority,
-				CacheCreationPriceExplicit:         (openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || openai.GPT62ModelID(model) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
+				CacheCreationPriceExplicit:         (openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || openai.AstraSolModelID(model) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
 				CacheCreationPricePerToken:         litellmPricing.CacheCreationInputTokenCost,
 				CacheCreationPricePerTokenPriority: litellmPricing.CacheCreationInputTokenCostPriority,
 				CacheReadPricePerToken:             litellmPricing.CacheReadInputTokenCost,
@@ -2351,7 +2351,7 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 	// A separate 12h price is applied only when an operator explicitly configures it.
 	if fastRatio > 0 {
 		enforceOpenAIFastPricingRatio(&cloned, fastRatio)
-		if (openai.IsGPT6SolOrLunaModelSpelling(normalized) || openai.IsGPT61SolModelSpelling(normalized) || openai.IsGPT61TerraModelSpelling(normalized) || openai.GPT62ModelID(normalized) != "") && cloned.CacheCreationPriceExplicit {
+		if (openai.IsGPT6SolOrLunaModelSpelling(normalized) || openai.IsGPT61SolModelSpelling(normalized) || openai.IsGPT61TerraModelSpelling(normalized) || openai.AstraSolModelID(normalized) != "") && cloned.CacheCreationPriceExplicit {
 			cloned.CacheCreationPricePerTokenPriority = cloned.CacheCreationPricePerToken * fastRatio
 		}
 	}
@@ -2363,7 +2363,7 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 // 档的模型（如 gpt-5.5-pro、gpt-5.4-mini/nano）返回 0。
 func openAIModelFastPricingRatio(normalized string) float64 {
 	switch normalized {
-	case "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.4", "gpt-5.5", "codex-auto-review", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna":
+	case openai.GPT63Astra, "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.4", "gpt-5.5", "codex-auto-review", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-astra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna":
 		return 2.0
 	default:
 		if isOpenAIGPT6AstraModel(normalized) {

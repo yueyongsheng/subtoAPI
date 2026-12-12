@@ -1701,7 +1701,7 @@ func (s *PricingService) matchByModelFamily(model string) *LiteLLMModelPricing {
 // 5. gpt-5.4* -> 业务静态兜底价
 // 6. 最终回退到 DefaultTestModel (gpt-5.1-codex)
 func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
-	if id := openai.GPT62ModelID(model); id != "" {
+	if id := openai.AstraSolModelID(model); id != "" {
 		if pricing, ok := s.pricingData[id]; ok {
 			return pricing
 		}

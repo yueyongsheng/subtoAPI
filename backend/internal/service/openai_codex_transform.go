@@ -13,6 +13,7 @@ import (
 )
 
 var codexModelMap = map[string]string{
+	openai.GPT63Astra:      openai.GPT63Astra,
 	"gpt-6.2-astra":        "gpt-6.2-astra",
 	"gpt-6.2-sol":          "gpt-6.2-sol",
 	"gpt-6.1-terra":        "gpt-6.1-terra",
@@ -70,6 +71,7 @@ var codexVersionModelPrefixes = []struct {
 }{
 	{prefix: "gpt-6.1-terra", target: "gpt-6.1-terra"},
 	{prefix: "gpt-6.2-sol", target: "gpt-6.2-sol"},
+	{prefix: openai.GPT63Astra, target: openai.GPT63Astra},
 	{prefix: "gpt-6.2-astra", target: "gpt-6.2-astra"},
 	{prefix: "gpt-6.1-sol", target: "gpt-6.1-sol"},
 	{prefix: "gpt-6-sol", target: "gpt-6-sol"},

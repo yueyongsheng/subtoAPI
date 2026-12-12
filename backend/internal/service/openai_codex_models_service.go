@@ -565,7 +565,7 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 		normalizeFixedOpenAIGPT6Descriptor(&descriptor, modelID)
 		descriptor.officialMetadata = openai.CodexGPT61SolMetadata
 	}
-	if metadata := openai.GPT62CodexMetadata(modelID); metadata != nil {
+	if metadata := openai.AstraSolCodexMetadata(modelID); metadata != nil {
 		if err := json.Unmarshal(metadata, &descriptor); err != nil {
 			panic(err)
 		}
@@ -2240,15 +2240,16 @@ func CodexModelsManifestETag(body []byte) string {
 }
 
 var apiKeyCodexModelsWithoutResponsesLite = map[string]struct{}{
-	"gpt-6.2-astra": {},
-	"gpt-6.2-sol":   {},
-	"gpt-6.1-terra": {},
-	"gpt-6.1-sol":   {},
-	"gpt-6-astra":   {},
-	"gpt-6-sol":     {},
-	"gpt-5.6-sol":   {},
-	"gpt-5.6-terra": {},
-	"gpt-5.6-luna":  {},
+	openai.GPT63Astra: {},
+	"gpt-6.2-astra":   {},
+	"gpt-6.2-sol":     {},
+	"gpt-6.1-terra":   {},
+	"gpt-6.1-sol":     {},
+	"gpt-6-astra":     {},
+	"gpt-6-sol":       {},
+	"gpt-5.6-sol":     {},
+	"gpt-5.6-terra":   {},
+	"gpt-5.6-luna":    {},
 }
 
 // adjustAPIKeyCodexModelsManifest prevents Codex from selecting Responses
