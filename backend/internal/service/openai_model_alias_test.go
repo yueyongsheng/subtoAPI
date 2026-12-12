@@ -38,10 +38,11 @@ func TestNormalizeKnownOpenAICodexModel_AstraIsExactAndUnknownGPT6FailsClosed(t 
 	}
 }
 
-func TestSupportsOpenAIReasoningEffortMaxIncludesAstra(t *testing.T) {
-	require.True(t, supportsOpenAIReasoningEffortMax("gpt-6-astra"))
-	require.True(t, supportsOpenAIReasoningEffortMax("openai/gpt-6-astra"))
-	require.False(t, supportsOpenAIReasoningEffortMax("gpt-6-preview"))
+func TestAstraMaxEffortIsPreserved(t *testing.T) {
+	for _, model := range []string{"gpt-6-astra", "openai/gpt-6-astra", "gpt-6-preview"} {
+		require.Equal(t, "max", normalizeOpenAIReasoningEffortForModel("max", model), model)
+	}
+	require.Equal(t, "xhigh", normalizeOpenAIReasoningEffortForModel("max", "gpt-5.5"))
 }
 
 func TestUsageBillingModelCandidates_BareGPT56IncludesSol(t *testing.T) {

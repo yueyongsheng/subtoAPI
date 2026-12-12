@@ -14,12 +14,15 @@ func GPT62ModelID(model string) string {
 
 const GPT63Astra = "gpt-6.3-astra"
 
-func IsGPT63Astra(model string) bool { return matchAstraSolModelID(model, GPT63Astra) != "" }
+func IsGPT63Astra(model string) bool { return GPT63ModelID(model) != "" }
 
 // AstraSolModelID resolves public IDs and local effort suffixes for the
 // GPT-6.2 Astra/Sol and GPT-6.3 Astra request and pricing paths.
 func AstraSolModelID(model string) string {
-	return matchAstraSolModelID(model, GPT63Astra, "gpt-6.2-astra", "gpt-6.2-sol")
+	if id := GPT63ModelID(model); id != "" {
+		return id
+	}
+	return GPT62ModelID(model)
 }
 
 func matchAstraSolModelID(model string, ids ...string) string {
@@ -50,14 +53,9 @@ var CodexGPT62AstraMetadata []byte
 //go:embed codex_gpt62_sol.json
 var CodexGPT62SolMetadata []byte
 
-// Codex descriptor from openai/codex commit 2855ee11f484195eea3871c8b8382f030b8c88d6.
-//
-//go:embed codex_gpt63_astra.json
-var codexGPT63AstraMetadata []byte
-
 func AstraSolCodexMetadata(model string) []byte {
 	if IsGPT63Astra(model) {
-		return codexGPT63AstraMetadata
+		return CodexGPT63AstraMetadata
 	}
 	return GPT62CodexMetadata(model)
 }
