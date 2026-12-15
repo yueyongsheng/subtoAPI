@@ -1289,6 +1289,11 @@ func (s *GatewayService) hasIdentifiedResponseModelPricing(ctx context.Context, 
 	if s.resolveChannelPricing(ctx, model, apiKey) != nil {
 		return true, true
 	}
+	if apiKey != nil && apiKey.GroupID != nil {
+		if resolved := s.billingService.supplierGroupPricing(*apiKey.GroupID, model); resolved != nil {
+			return resolved.BasePricing != nil, false
+		}
+	}
 	return s.billingService.HasIdentifiedTokenPricing(model), false
 }
 

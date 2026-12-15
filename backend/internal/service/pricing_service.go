@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -330,12 +331,13 @@ type LiteLLMRawEntry struct {
 
 // PricingService 动态价格服务
 type PricingService struct {
-	cfg          *config.Config
-	remoteClient PricingRemoteClient
-	mu           sync.RWMutex
-	pricingData  map[string]*LiteLLMModelPricing
-	lastUpdated  time.Time
-	localHash    string
+	deepseekSupplier atomic.Pointer[deepseekSupplierCatalog]
+	cfg              *config.Config
+	remoteClient     PricingRemoteClient
+	mu               sync.RWMutex
+	pricingData      map[string]*LiteLLMModelPricing
+	lastUpdated      time.Time
+	localHash        string
 	// fallback/override 文件在最近一次成功重建时的内容指纹，定时器据此判断是否
 	// 需要从本地目录缓存重建叠加层。
 	customFilesHash string
@@ -361,6 +363,10 @@ func (s *PricingService) Initialize() error {
 	// 确保数据目录存在
 	if err := os.MkdirAll(s.cfg.Pricing.DataDir, 0755); err != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to create data directory: %v", err)
+	}
+
+	if err := s.loadDeepseekSupplierFeed(); err != nil {
+		return fmt.Errorf("load DeepSeek supplier feed: %w", err)
 	}
 
 	// 首次加载价格数据
@@ -399,7 +405,7 @@ func (s *PricingService) startUpdateScheduler() {
 	if !remoteEnabled {
 		logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Remote sync disabled: pricing remote URL is empty")
 	}
-	if !remoteEnabled && !watchCustom {
+	if !remoteEnabled && !watchCustom && s.deepseekSupplier.Load() == nil {
 		return
 	}
 
@@ -417,6 +423,11 @@ func (s *PricingService) startUpdateScheduler() {
 		for {
 			select {
 			case <-ticker.C:
+				if s.deepseekSupplier.Load() != nil {
+					if err := s.loadDeepseekSupplierFeed(); err != nil {
+						logger.LegacyPrintf("service.pricing", "[Pricing] Keeping previous DeepSeek supplier feed: %v", err)
+					}
+				}
 				if remoteEnabled {
 					if err := s.syncWithRemote(); err != nil {
 						logger.LegacyPrintf("service.pricing", "[Pricing] Sync failed: %v", err)

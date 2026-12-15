@@ -74,6 +74,17 @@ func resolveAccountStatsCost(
 	} else if !isGeminiTextPricingModel(upstreamModel) && !isDeepSeekTextModel(upstreamModel) {
 		return nil
 	}
+	// Supplier costs use the account's plan, its discount and the request instant.
+	if c := billingService.supplierCatalog(); c != nil && isDeepSeekTextModel(upstreamModel) {
+		if p, ok := c.accounts[accountID][strings.ToLower(strings.TrimSpace(upstreamModel))]; ok {
+			resolved := supplierTokenPricing(p, upstreamModel, false)
+			bd, err := billingService.CalculateCostUnified(CostInput{Ctx: ctx, Model: upstreamModel, Tokens: tokens, RateMultiplier: 1, PricingAt: pricingAt, Resolver: NewModelPricingResolver(nil, billingService), Resolved: resolved})
+			if err == nil {
+				cost := bd.TotalCost * c.discounts[accountID]
+				return &cost
+			}
+		}
+	}
 	// 优先级 3：模型定价文件（LiteLLM）默认价格
 	if billingService != nil {
 		cost := tryModelFilePricing(billingService, upstreamModel, tokens, serviceTier, pricingAt, longContextPricingEnabled, reasoningEffort)

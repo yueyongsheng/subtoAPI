@@ -749,6 +749,8 @@ type TokenRefreshConfig struct {
 }
 
 type PricingConfig struct {
+	// Optional validated 1x supplier feed shared by billing, estimates and the plaza.
+	DeepseekSupplierFile string `mapstructure:"deepseek_supplier_file"`
 	// 价格数据远程URL（默认使用LiteLLM镜像）
 	RemoteURL string `mapstructure:"remote_url"`
 	// 哈希校验文件URL

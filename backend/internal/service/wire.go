@@ -37,6 +37,9 @@ type BuildInfo struct {
 func ProvidePricingService(cfg *config.Config, remoteClient PricingRemoteClient) (*PricingService, error) {
 	svc := NewPricingService(cfg, remoteClient)
 	if err := svc.Initialize(); err != nil {
+		if cfg.Pricing.DeepseekSupplierFile != "" && svc.deepseekSupplier.Load() == nil {
+			return nil, err
+		}
 		// Pricing service initialization failure should not block startup, use fallback prices
 		println("[Service] Warning: Pricing service initialization failed:", err.Error())
 	}

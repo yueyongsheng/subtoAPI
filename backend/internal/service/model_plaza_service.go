@@ -190,7 +190,11 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			}
 			if len(models) == 0 && !ch.RestrictModels && group.Platform == PlatformDeepseek && s.gateway != nil && s.billingService != nil {
 				for _, name := range s.gateway.GetAvailableModels(ctx, &gid, group.Platform) {
-					if !strings.Contains(name, "*") && group.ModelAllowlist.Allows(name) && s.billingService.HasIdentifiedPositiveTokenPricing(name) {
+					priced := s.billingService.HasIdentifiedPositiveTokenPricing(name)
+					if supplier := s.billingService.supplierGroupPricing(gid, name); supplier != nil {
+						priced = supplier.BasePricing != nil
+					}
+					if !strings.Contains(name, "*") && group.ModelAllowlist.Allows(name) && priced {
 						models = append(models, SupportedModel{Name: name, Platform: group.Platform})
 					}
 				}

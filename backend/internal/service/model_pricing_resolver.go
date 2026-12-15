@@ -9,6 +9,7 @@ import (
 
 // PricingSource 定价来源标识
 const (
+	PricingSourceSupplier = "supplier"
 	PricingSourceGroup    = "group"
 	PricingSourceChannel  = "channel"
 	PricingSourceLiteLLM  = "litellm"
@@ -105,6 +106,11 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 		}
 	}
 
+	if input.GroupID != nil && chPricing == nil {
+		if priced := r.billingService.supplierGroupPricing(*input.GroupID, input.Model); priced != nil {
+			return priced
+		}
+	}
 	// 1. 获取基础定价
 	basePricing, source := r.resolveBasePricing(input.Model)
 
