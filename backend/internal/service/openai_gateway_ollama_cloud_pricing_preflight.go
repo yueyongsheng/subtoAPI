@@ -205,6 +205,24 @@ func ollamaCloudModelUnpricedForBilling(ctx context.Context, resolver *ModelPric
 	return resolver.GetIntervalPricing(resolved, 1) == nil
 }
 
+// Composite groups choose a billing model per route. An upstream alias alone
+// is not sufficient to reject those requests. The DeepSeek-group preflight
+// applies only to the native group's DeepSeek model inventory.
+func deepseekRequestNeedsPricingCheck(ctx context.Context, c *gin.Context, model string) bool {
+	if !isDeepSeekModel(model) {
+		return false
+	}
+	if c != nil {
+		if value, ok := c.Get("api_key"); ok {
+			if key, ok := value.(*APIKey); ok && key != nil && key.Group != nil {
+				return key.Group.Platform == PlatformDeepseek
+			}
+		}
+	}
+	group := ollamaCloudBillingGroupFromContext(ctx)
+	return group == nil || group.Platform == PlatformDeepseek
+}
+
 // enforceOllamaCloudRequestPricingPreflight 在上游 I/O 之前对 ollama_cloud 出站做
 // 定价预检。未定价时写出 400 并返回类型化错误，调用方原样 `return nil, err` 即可
 // 终止本次出站（构造的请求不会发出，上游零调用）。非 ollama_cloud 账号、出站
@@ -218,7 +236,7 @@ func (s *OpenAIGatewayService) enforceOllamaCloudRequestPricingPreflight(ctx con
 		return nil
 	}
 	model := strings.TrimSpace(modelField.String())
-	if account.Platform == PlatformDeepseek && !isDeepSeekModel(model) {
+	if account.Platform == PlatformDeepseek && !deepseekRequestNeedsPricingCheck(ctx, c, model) {
 		return nil
 	}
 	if model == "" {
@@ -246,7 +264,7 @@ func (s *GatewayService) enforceOllamaCloudRequestPricingPreflight(ctx context.C
 	if model == "" {
 		model = strings.TrimSpace(fallbackModel)
 	}
-	if account.Platform == PlatformDeepseek && !isDeepSeekModel(model) {
+	if account.Platform == PlatformDeepseek && !deepseekRequestNeedsPricingCheck(ctx, c, model) {
 		return nil
 	}
 	if model == "" {
