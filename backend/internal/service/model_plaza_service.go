@@ -67,6 +67,7 @@ type PlazaGroup struct {
 // 模型枚举来自渠道配置；token 模型的展示单价与阶梯由 BillingService 的阶梯表
 // 查询给出（与扣费走同一条解析链与计费函数），图片/按次模型沿用渠道/分组档位价。
 type ModelPlazaService struct {
+	gateway        *GatewayService
 	channelRepo    ChannelRepository
 	groupRepo      GroupRepository
 	pricingService *PricingService
@@ -81,8 +82,10 @@ func NewModelPlazaService(
 	pricingService *PricingService,
 	billingService *BillingService,
 	resolver *ModelPricingResolver,
+	gateway *GatewayService,
 ) *ModelPlazaService {
 	return &ModelPlazaService{
+		gateway:        gateway,
 		channelRepo:    channelRepo,
 		groupRepo:      groupRepo,
 		pricingService: pricingService,
@@ -182,6 +185,13 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 					price, err := s.billingService.GetModelPricing(name)
 					if err == nil && price.InputPricePerToken > 0 && price.OutputPricePerToken > 0 {
 						models = append(models, SupportedModel{Name: name, Platform: PlatformGemini})
+					}
+				}
+			}
+			if len(models) == 0 && !ch.RestrictModels && group.Platform == PlatformDeepseek && s.gateway != nil && s.billingService != nil {
+				for _, name := range s.gateway.GetAvailableModels(ctx, &gid, group.Platform) {
+					if !strings.Contains(name, "*") && group.ModelAllowlist.Allows(name) && s.billingService.HasIdentifiedPositiveTokenPricing(name) {
+						models = append(models, SupportedModel{Name: name, Platform: group.Platform})
 					}
 				}
 			}
@@ -372,8 +382,8 @@ func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName
 	}
 	var result *PlazaOfficialPricing
 	if mp, err := s.billingService.GetModelPricing(modelName); err == nil && mp != nil {
-		if mp.geminiSourcePricing != nil {
-			mp = mp.geminiSourcePricing
+		if mp.sourceTokenPricing != nil {
+			mp = mp.sourceTokenPricing
 		}
 		result = &PlazaOfficialPricing{
 			InputPrice:      nonZeroPtr(mp.InputPricePerToken),
@@ -388,6 +398,10 @@ func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName
 		result.CacheWrite12hPrice = mp.CacheCreation12hPricePerToken
 		if s.resolver != nil {
 			sched, schedErr := s.billingService.ResolveContextPricingSchedule(ctx, s.resolver, ContextPricingScheduleInput{Model: modelName})
+			if schedErr == nil && sched != nil && len(sched.Tiers) > 0 && deepseekOfficialTariff(modelName) != "" {
+				tier := sched.Tiers[0]
+				result.InputPrice, result.OutputPrice, result.CacheReadPrice = tier.Input, tier.Output, tier.CacheRead
+			}
 			if schedErr == nil && sched != nil && len(sched.Tiers) > 1 {
 				result.Intervals = plazaIntervalsFromTiers(sched.Tiers)
 			}

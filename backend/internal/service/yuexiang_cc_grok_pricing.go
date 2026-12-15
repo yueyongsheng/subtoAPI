@@ -11,14 +11,15 @@ func applyYuexiangTextBasePricePolicy(model string, pricing *ModelPricing) *Mode
 	if pricing == nil {
 		return nil
 	}
-	gemini := isGeminiTextPricingModel(model)
-	if !gemini && !isYuexiangCCGrokTokenModel(model) {
+	deepseek := isDeepSeekTextModel(model)
+	keepSource := deepseek || isGeminiTextPricingModel(model)
+	if !keepSource && !isYuexiangCCGrokTokenModel(model) {
 		return pricing
 	}
 
 	cloned := *pricing
-	if gemini {
-		cloned.geminiSourcePricing = pricing
+	if keepSource {
+		cloned.sourceTokenPricing = pricing
 	}
 	cloned.InputPricePerToken *= yuexiangTextBasePriceMultiplier
 	cloned.InputPricePerTokenPriority *= yuexiangTextBasePriceMultiplier
@@ -30,6 +31,18 @@ func applyYuexiangTextBasePricePolicy(model string, pricing *ModelPricing) *Mode
 	cloned.CacheReadPricePerTokenPriority *= yuexiangTextBasePriceMultiplier
 	cloned.CacheCreation5mPrice *= yuexiangTextBasePriceMultiplier
 	cloned.CacheCreation1hPrice *= yuexiangTextBasePriceMultiplier
+	// Explicit override-file prices for DeepSeek are final operator rates.
+	if deepseek {
+		if pricing.priceOverrides.input {
+			cloned.InputPricePerToken = pricing.InputPricePerToken
+		}
+		if pricing.priceOverrides.output {
+			cloned.OutputPricePerToken = pricing.OutputPricePerToken
+		}
+		if pricing.priceOverrides.cacheRead {
+			cloned.CacheReadPricePerToken = pricing.CacheReadPricePerToken
+		}
+	}
 	return &cloned
 }
 
@@ -75,7 +88,20 @@ func geminiTextFallbackModel(model string) string {
 	return normalizeGeminiThinkingTierAlias(name)
 }
 
-func completeGeminiTokenPricing(price *LiteLLMModelPricing) bool {
+func completeTextTokenPricing(price *LiteLLMModelPricing) bool {
 	return price.InputCostPerToken > 0 && price.OutputCostPerToken > 0 &&
 		(!price.SupportsPromptCaching || price.CacheReadInputTokenCost > 0)
+}
+
+func isDeepSeekTextModel(model string) bool {
+	if !isDeepSeekModel(model) {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(strings.ToLower(model), func(r rune) bool { return r == '-' || r == '_' || r == ':' }) {
+		switch part {
+		case "asr", "tts", "ocr", "speech", "audio", "video", "image", "embedding", "embeddings", "search", "fetch", "rerank":
+			return false
+		}
+	}
+	return true
 }

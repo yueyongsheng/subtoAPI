@@ -210,7 +210,7 @@ func ollamaCloudModelUnpricedForBilling(ctx context.Context, resolver *ModelPric
 // 终止本次出站（构造的请求不会发出，上游零调用）。非 ollama_cloud 账号、出站
 // body 缺模型名（无法判定，交由计费侧零成本告警观测）一律放行。
 func (s *OpenAIGatewayService) enforceOllamaCloudRequestPricingPreflight(ctx context.Context, c *gin.Context, account *Account, body []byte) error {
-	if account == nil || !account.IsOllamaCloud() {
+	if account == nil || (!account.IsOllamaCloud() && account.Platform != PlatformDeepseek) {
 		return nil
 	}
 	modelField := gjson.GetBytes(body, "model")
@@ -218,6 +218,9 @@ func (s *OpenAIGatewayService) enforceOllamaCloudRequestPricingPreflight(ctx con
 		return nil
 	}
 	model := strings.TrimSpace(modelField.String())
+	if account.Platform == PlatformDeepseek && !isDeepSeekModel(model) {
+		return nil
+	}
 	if model == "" {
 		err := &openAIOllamaCloudUnpricedModelError{model: ""}
 		respondOpenAIOllamaCloudUnpricedModelError(c, err)
@@ -235,13 +238,16 @@ func (s *OpenAIGatewayService) enforceOllamaCloudRequestPricingPreflight(ctx con
 // Anthropic 协议链服务 ollama_cloud 账号）的同一预检：在上游 I/O 之前拒绝无价出站模型，
 // 与 OpenAI 网关共用 respondOpenAIOllamaCloudUnpricedModelError（信封按入站协议选择）。
 func (s *GatewayService) enforceOllamaCloudRequestPricingPreflight(ctx context.Context, c *gin.Context, account *Account, body []byte, fallbackModel string) error {
-	if s == nil || account == nil || !account.IsOllamaCloud() {
+	if s == nil || account == nil || (!account.IsOllamaCloud() && account.Platform != PlatformDeepseek) {
 		return nil
 	}
 	modelField := gjson.GetBytes(body, "model")
 	model := strings.TrimSpace(modelField.String())
 	if model == "" {
 		model = strings.TrimSpace(fallbackModel)
+	}
+	if account.Platform == PlatformDeepseek && !isDeepSeekModel(model) {
+		return nil
 	}
 	if model == "" {
 		if !modelField.Exists() {

@@ -115,9 +115,9 @@ func (s *BillingService) ResolveContextPricingSchedule(ctx context.Context, reso
 	probe := func(tokens UsageTokens) (*CostBreakdown, error) {
 		r := req
 		r.Tokens = tokens
-		if in.Group == nil && resolved.BasePricing != nil && resolved.BasePricing.geminiSourcePricing != nil {
+		if in.Group == nil && resolved.BasePricing != nil && resolved.BasePricing.sourceTokenPricing != nil {
 			source := *resolved
-			source.BasePricing = resolved.BasePricing.geminiSourcePricing
+			source.BasePricing = resolved.BasePricing.sourceTokenPricing
 			return s.CalculateCostUnified(s.tokenCostInput(r, &source))
 		}
 		return s.CalculateTokenCostForRequest(r)
@@ -232,7 +232,7 @@ func (s *BillingService) contextPricingBreakpoints(resolver *ModelPricingResolve
 	}
 	// 该路径无既有计费时点（ContextPricingScheduleInput 无时间字段），显式传
 	// 当前时刻；此处 pricing 仅取 LongContextInputThreshold 等时间无关字段，
-	// DeepSeek pro→Flash 切换不影响断点结果。
+	// 分时倍率不影响上下文断点。
 	pricing = s.applyModelSpecificPricingPolicyEx(model, pricing, true, timezone.Now())
 	if pricing.LongContextInputThreshold <= 0 {
 		return plan

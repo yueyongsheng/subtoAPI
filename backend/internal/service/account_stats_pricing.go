@@ -71,7 +71,7 @@ func resolveAccountStatsCost(
 			return &cost
 		}
 
-	} else if !isGeminiTextPricingModel(upstreamModel) {
+	} else if !isGeminiTextPricingModel(upstreamModel) && !isDeepSeekTextModel(upstreamModel) {
 		return nil
 	}
 	// 优先级 3：模型定价文件（LiteLLM）默认价格
@@ -100,8 +100,8 @@ func tryModelFilePricing(billingService *BillingService, model string, tokens Us
 	// 无分组的解析结果默认开启长上下文，CostInput.LongContextBillingEnabled=false 无法否决，
 	// 因此直接覆写解析结果。
 	resolved.longContextPricingEnabled = longContextPricingEnabled
-	if p := resolved.BasePricing; p != nil && p.geminiSourcePricing != nil {
-		resolved.BasePricing = p.geminiSourcePricing
+	if p := resolved.BasePricing; p != nil && p.sourceTokenPricing != nil {
+		resolved.BasePricing = p.sourceTokenPricing
 	}
 	breakdown, err := billingService.CalculateCostUnified(CostInput{
 		Ctx:             context.Background(),

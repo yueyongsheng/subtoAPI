@@ -16,7 +16,7 @@ func newPlazaService(channels []Channel, groups []Group, pricing *PricingService
 	repo := &mockChannelRepository{
 		listAllFn: func(ctx context.Context) ([]Channel, error) { return channels, nil },
 	}
-	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, pricing, nil, nil)
+	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, pricing, nil, nil, nil)
 }
 
 func plazaPricedChannel(id int64, name string, groupIDs []int64, platform string, models ...string) Channel {
@@ -403,7 +403,7 @@ func TestListPlazaGroups_RepoErrorsPropagate(t *testing.T) {
 	repo := &mockChannelRepository{
 		listAllFn: func(ctx context.Context) ([]Channel, error) { return nil, sentinel },
 	}
-	svc := NewModelPlazaService(repo, &stubGroupRepoForAvailable{}, nil, nil, nil)
+	svc := NewModelPlazaService(repo, &stubGroupRepoForAvailable{}, nil, nil, nil, nil)
 	out, err := svc.ListGroups(context.Background())
 	require.Nil(t, out)
 	require.ErrorIs(t, err, sentinel)
@@ -411,7 +411,7 @@ func TestListPlazaGroups_RepoErrorsPropagate(t *testing.T) {
 	svc2 := NewModelPlazaService(
 		&mockChannelRepository{listAllFn: func(ctx context.Context) ([]Channel, error) { return nil, nil }},
 		&stubGroupRepoForAvailable{listActiveErr: sentinel},
-		nil, nil, nil,
+		nil, nil, nil, nil,
 	)
 	out2, err2 := svc2.ListGroups(context.Background())
 	require.Nil(t, out2)
@@ -428,7 +428,7 @@ func newPlazaServiceWithBilling(channels []Channel, groups []Group, groupPlatfor
 	}
 	cs := NewChannelService(repo, nil, nil, nil, nil)
 	bs := NewBillingService(&config.Config{}, catalog)
-	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, catalog, bs, NewModelPricingResolver(cs, bs))
+	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, catalog, bs, NewModelPricingResolver(cs, bs), nil)
 }
 
 func plazaModelsByName(models []PlazaModel) map[string]PlazaModel {
@@ -596,4 +596,20 @@ func TestListGroups_GeminiUsesAllowlistWithoutChannelPrices(t *testing.T) {
 	require.Equal(t, "gemini-4-neon", model.Name)
 	require.InDelta(t, 10.5e-6, *model.Pricing.InputPrice, 1e-15)
 	require.InDelta(t, 3e-6, *model.OfficialPricing.InputPrice, 1e-15)
+}
+
+func TestDeepseekPlazaUsesRoutedModelsAndSourcePrices(t *testing.T) {
+	groups := []Group{{ID: 27, Platform: PlatformDeepseek, RateMultiplier: 0.5}, {ID: 28, Platform: PlatformDeepseek, RateMultiplier: 1}}
+	svc := newPlazaServiceWithBilling([]Channel{{ID: 7, Status: StatusActive, GroupIDs: []int64{27, 28}}}, groups, map[int64]string{27: PlatformDeepseek, 28: PlatformDeepseek}, nil)
+	svc.gateway = &GatewayService{accountRepo: &modelsListAccountRepoStub{byGroup: map[int64][]Account{27: {{ID: 712, Platform: PlatformDeepseek, Credentials: map[string]any{"model_mapping": map[string]any{"deepseek-v4-pro": "deepseek-v4-pro", "deepseek-unknown": "deepseek-unknown", "glm-5.3": "glm-5.3"}}}}}}}
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Equal(t, int64(27), out[0].ID)
+	models := plazaModelsByName(out[0].Models)
+	require.Contains(t, models, "glm-5.3")
+	require.NotContains(t, models, "deepseek-unknown")
+	m := models["deepseek-v4-pro"]
+	require.NotNil(t, m.OfficialPricing)
+	require.InDelta(t, *m.OfficialPricing.InputPrice*3.5, *m.Pricing.InputPrice, 1e-12)
 }

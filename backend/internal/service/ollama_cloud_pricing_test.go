@@ -63,10 +63,10 @@ func TestGetModelPricing_OllamaCloudRealModelList(t *testing.T) {
 		{"kimi-k2.7-code", "family", 0.56e-6, 2.24e-6},
 		{"minimax-m2.7", "literal", 0.30e-6, 1.20e-6},
 		{"minimax-m3", "literal", 0.60e-6, 2.40e-6},
-		{"deepseek-v4.1-flash", "family", 0.15e-6, 0.60e-6}, // HasPrefix("deepseek-") 兜底，恰好同价
+		{"deepseek-v4.1-flash", "alias", 0.525e-6, 2.1e-6},
 		// 带 tag 名经既有子串规则命中（tag 透明包含，未剥 tag）。
-		{"deepseek-v4-flash:0731", "family", 0.15e-6, 0.60e-6},
-		{"deepseek-v4-pro:0813", "family", 0.66e-6, 1.98e-6},
+		{"deepseek-v4-flash:0731", "alias", 0.525e-6, 2.1e-6},
+		{"deepseek-v4-pro:0813", "alias", 2.31e-6, 6.93e-6},
 		// --- 仓库测试里出现过的真实 "-cloud" 变体形态（前缀/子串规则一并覆盖） ---
 		{"gpt-oss:120b-cloud", "literal", 0.15e-6, 0.60e-6},
 		{"gemma4:31b-cloud", "literal", 0.14e-6, 0.40e-6},
@@ -248,7 +248,7 @@ func TestChannelPricing_TagStripMustNotMatchUnrelated(t *testing.T) {
 	require.NotEqual(t, PricingSourceChannel, resolved.Source,
 		"stripped lookup must not match an unrelated channel pricing entry")
 	require.NotNil(t, resolved.BasePricing)
-	require.InDelta(t, 0.15e-6, resolved.BasePricing.InputPricePerToken, 1e-12,
+	require.InDelta(t, 0.525e-6, resolved.BasePricing.InputPricePerToken, 1e-12,
 		"should land on the official deepseek-v4-flash fallback card")
 }
 
@@ -340,7 +340,7 @@ func TestOllamaTaggedModelPricingConsistentAcrossSources(t *testing.T) {
 	// 基础价（家族匹配）
 	base, err := bs.getModelPricingAt(model, ollamaPricingAt)
 	require.NoError(t, err)
-	require.InDelta(t, tierInput, base.InputPricePerToken, 1e-12)
+	require.InDelta(t, tierInput*3.5, base.InputPricePerToken, 1e-12)
 
 	// 渠道价（剥 tag 命中）
 	cs := newChannelServiceWithPricings(groupID, []ChannelModelPricing{

@@ -691,28 +691,8 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 			expectedOutput:    floatPtr(6e-7),
 			expectedCacheRead: floatPtr(3e-9),
 		},
-		{
-			// deepseek-chat / deepseek-reasoner 已停止服务，统一按 flash 价兜底。
-			name:              "deepseek chat discontinued maps to flash",
-			model:             "deepseek-chat",
-			expectedInput:     1.5e-7,
-			expectedOutput:    floatPtr(6e-7),
-			expectedCacheRead: floatPtr(3e-9),
-		},
-		{
-			name:              "deepseek reasoner alias → flash",
-			model:             "deepseek-reasoner",
-			expectedInput:     1.5e-7,
-			expectedOutput:    floatPtr(6e-7),
-			expectedCacheRead: floatPtr(3e-9),
-		},
-		{
-			name:              "unknown deepseek maps to flash",
-			model:             "deepseek-foo",
-			expectedInput:     1.5e-7,
-			expectedOutput:    floatPtr(6e-7),
-			expectedCacheRead: floatPtr(3e-9),
-		},
+		{name: "unknown DeepSeek has no tariff", model: "deepseek-foo", expectNilPricing: true},
+		{name: "retired DeepSeek has no fallback", model: "deepseek-reasoner", expectNilPricing: true},
 
 		// ---- 智谱 GLM（z.ai USD 口径）----
 		{

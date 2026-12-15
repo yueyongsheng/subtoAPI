@@ -96,8 +96,9 @@ type BillingCache interface {
 
 // ModelPricing 模型价格配置（per-token价格，与LiteLLM格式一致）
 type ModelPricing struct {
-	// Retain the unmarked Gemini card for supplier estimates and official price displays.
-	geminiSourcePricing *ModelPricing
+	// Retain the unmarked provider card for supplier estimates and official price displays.
+	sourceTokenPricing    *ModelPricing
+	deepseekOfficialRates bool
 	// UltrafastMultiplier is model-owned and independent of operator Fast pricing.
 	UltrafastMultiplier                float64
 	InputPricePerToken                 float64 // 每token输入价格 (USD)
@@ -276,16 +277,8 @@ func resolvedChannelTimeMultiplier(resolved *ResolvedPricing, at time.Time) floa
 var ErrModelPricingUnavailable = errors.New("pricing not found")
 
 // ---- DeepSeek 官方低谷价（$/token）----
-// 2026-09-10 官方公告：DeepSeek-V4.1-Flash（新名 deepseek-flash）大幅降价，
-// Flash 低谷价降为 $0.15/$0.60/$0.003 per MTok（输入缓存未命中/输出/缓存命中）；
-// deepseek-v4-pro 名义价格暂不变，但自北京时间 2026-09-14 12:00（04:00 UTC）起
-// 其请求被上游路由到 V4.1-Flash 并按 Flash 价计费（见 deepseekProBilledAsFlash）。
-// Source: https://api-docs.deepseek.com/news/news260910
-//
-//	https://api-docs.deepseek.com/quick_start/pricing
-//
-// 高峰价 = 2× 低谷价；高峰时段 01:00–04:00 与 06:00–10:00 UTC（仅工作日），
-// 北京时间周六/周日全天低谷。时段判定见 deepseekPeakMultiplierAt。
+// DeepSeek keeps V4 Pro on its own tariff. See https://api-docs.deepseek.com/updates
+// and https://api-docs.deepseek.com/quick_start/pricing for current rates.
 const (
 	deepseekFlashOffPeakInputPrice  = 1.5e-7  // $0.15 per MTok (cache miss)
 	deepseekFlashOffPeakOutputPrice = 6.0e-7  // $0.60 per MTok
@@ -296,11 +289,6 @@ const (
 )
 
 // isDeepSeekModel 判断模型名是否为 DeepSeek 模型（大小写不敏感）。
-// 任意 deepseek- 前缀均视为 DeepSeek 模型：官方模型（v4-flash / v4-pro /
-// v4-flash-vision-exp）按各自价卡计价，其余 deepseek-*（含已停服的
-// deepseek-chat / deepseek-reasoner 与未知型号）统一按 flash 价兜底，
-// 避免计费中断；新名字由 fallback warn 日志（每模型每进程一条）暴露，
-// 运营者据此更新价卡。
 func isDeepSeekModel(model string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "deepseek-")
 }
@@ -315,6 +303,12 @@ func deepseekPeakMultiplierAt(now time.Time) float64 {
 	case time.Saturday, time.Sunday:
 		return 1.0
 	}
+	day := int(beijing.Month())*100 + beijing.Day()
+	for _, span := range deepseekHolidayRanges[beijing.Year()] {
+		if day >= span[0] && day <= span[1] {
+			return 1
+		}
+	}
 	switch h := now.UTC().Hour(); {
 	case h >= 1 && h < 4, h >= 6 && h < 10:
 		return 2.0
@@ -322,25 +316,47 @@ func deepseekPeakMultiplierAt(now time.Time) float64 {
 	return 1.0
 }
 
-// deepseekProRoutesToFlashAt：官方公告自北京时间 2026-09-14 12:00（04:00 UTC）起，
-// 所有 deepseek-v4-pro 请求被上游路由到 V4.1-Flash 并按 Flash 价计费（直至未来
-// V4.1 Pro 上线）。Source: https://api-docs.deepseek.com/news/news260910
-var deepseekProRoutesToFlashAt = time.Date(2026, 9, 14, 4, 0, 0, 0, time.UTC)
-
-// deepseekProBilledAsFlash 报告指定计费时点 deepseek-v4-pro 是否已按 Flash 价
-// 计费：计费时点到达或晚于切换时点返回 true；零值时点回退当前时刻（与峰谷
-// 倍率的取时点方式一致，见 calculateTokenCost）。
-func deepseekProBilledAsFlash(pricingAt time.Time) bool {
-	if pricingAt.IsZero() {
-		pricingAt = timezone.Now()
+// Only these documented text generation aliases inherit the official tariff.
+// Other models need an identified catalog price with complete token rates.
+func deepseekOfficialTariff(model string) string {
+	switch strings.ToLower(strings.TrimSpace(model)) {
+	case "deepseek-v4-pro", "deepseek-v4-pro-0813":
+		return "deepseek-v4-pro"
+	case "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-0731", "deepseek-v4-flash-vision-exp", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214":
+		return "deepseek-v4-flash"
 	}
-	return !pricingAt.Before(deepseekProRoutesToFlashAt)
+	return ""
 }
 
-// isDeepSeekProModel 判断模型名是否归入 deepseek-v4-pro 档（含版本化名称，
-// 如 deepseek-v4-pro-0813）。
-func isDeepSeekProModel(model string) bool {
-	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "deepseek-v4-pro")
+// State Council holiday notices (content_7047091 and content_7085102).
+// Weekends, including weekend make-up working days, already use off-peak rates.
+var deepseekHolidayRanges = map[int][][2]int{
+	2026: {{101, 103}, {215, 223}, {404, 406}, {501, 505}, {619, 621}, {925, 927}, {1001, 1007}},
+	2027: {{101, 103}, {205, 213}, {403, 405}, {501, 505}, {609, 609}, {915, 915}, {1001, 1007}},
+}
+
+func deepseekPricingAt(pricing *ModelPricing, at time.Time) *ModelPricing {
+	if !pricing.deepseekOfficialRates {
+		return pricing
+	}
+	if at.IsZero() {
+		at = timezone.Now()
+	}
+	multiplier := deepseekPeakMultiplierAt(at)
+	if multiplier == 1 {
+		return pricing
+	}
+	card := *pricing
+	if !card.priceOverrides.input {
+		card.InputPricePerToken *= multiplier
+	}
+	if !card.priceOverrides.output {
+		card.OutputPricePerToken *= multiplier
+	}
+	if !card.priceOverrides.cacheRead {
+		card.CacheReadPricePerToken *= multiplier
+	}
+	return &card
 }
 
 // BillingService 计费服务
@@ -777,13 +793,7 @@ func (s *BillingService) initFallbackPricing() {
 
 	// ---- DeepSeek 系列 ----
 	// Source: https://api-docs.deepseek.com/quick_start/pricing
-	// 官方口径（2026-09-10 公告降价后）：现行模型为 deepseek-flash（=
-	// DeepSeek-V4.1-Flash，旧名 deepseek-v4-flash 兼容路由）/ deepseek-v4-pro /
-	// deepseek-v4-flash-vision-exp；deepseek-chat / deepseek-reasoner 已停止服务，
-	// 其余 deepseek-*（含未知型号）统一按 flash 价兜底（见 getFallbackPricing），
-	// 避免计费中断。
-	// 以下均为官方低谷价；高峰价 = 2× 低谷价（高峰时段 01:00–04:00
-	// 与 06:00–10:00 UTC，仅工作日；北京时间周六/周日全天低谷），见 deepseekPeakMultiplierAt。
+	// Known aliases share these source cards via deepseekOfficialTariff.
 	s.fallbackPrices["deepseek-v4-pro"] = &ModelPricing{
 		InputPricePerToken:     deepseekProOffPeakInputPrice,  // $0.66 per MTok (cache miss, off-peak)
 		OutputPricePerToken:    deepseekProOffPeakOutputPrice, // $1.98 per MTok
@@ -1220,6 +1230,9 @@ func (s *BillingService) initFallbackPricing() {
 // getFallbackPricing 根据模型系列获取回退价格
 func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	modelLower := normalizeAntigravityClaudeTierAlias(strings.ToLower(model))
+	if isDeepSeekModel(modelLower) {
+		return s.fallbackPrices[deepseekOfficialTariff(modelLower)]
+	}
 	if isGPTImage26Model(modelLower) {
 		p := openAIGPTImage25FallbackPricing
 		return &ModelPricing{
@@ -1315,27 +1328,7 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return s.fallbackPrices["gemini-4-hydrogen"]
 	}
 
-	// DeepSeek 系列：官方模型 V4 Pro/Flash（含 vision-exp）按各自价卡；
-	// 其余 deepseek-*（含已停服的 deepseek-chat / deepseek-reasoner 与未知型号）
-	// 统一按 flash 价兜底，避免计费中断。新名字由 fallback warn 日志
-	// （每模型每进程一条）暴露，运营者据此更新价卡。
-	// "deepseek-v4-flash-vision-exp" 含 "deepseek-v4-flash" 子串，显式分支置于 flash 之前，语义清晰。
-	if strings.Contains(modelLower, "deepseek-v4-flash-vision-exp") {
-		return s.fallbackPrices["deepseek-v4-flash-vision-exp"]
-	}
-	if strings.Contains(modelLower, "deepseek-v4-flash") {
-		return s.fallbackPrices["deepseek-v4-flash"]
-	}
-	if strings.Contains(modelLower, "deepseek-v4-pro") {
-		return s.fallbackPrices["deepseek-v4-pro"]
-	}
-	if strings.HasPrefix(modelLower, "deepseek-") {
-		return s.fallbackPrices["deepseek-v4-flash"]
-	}
-
-	// ---- 国产 LLM 兜底匹配 ----
-	// 匹配策略：长 key 优先（具体模型 → 系列 / 厂商），未知型号不回退以避免误计价。
-	// 与 DeepSeek 一样采用"白名单"语义：未在本表命中的国产模型 alias 一律不返回兜底价。
+	// 采用白名单：未在本表命中的国产模型 alias 一律不返回兜底价。
 
 	// 智谱 GLM（z.ai 公开 SKU：glm-5.3 / glm-5.3-flash / glm-5.2 / glm-5.1 / glm-5 / glm-5-turbo / glm-4.7 / glm-4.6 / glm-4.5 等）
 	// 匹配顺序：先判别最高 tier，再依次降级。
@@ -1620,7 +1613,7 @@ func (s *BillingService) HasIdentifiedTokenPricing(model string) bool {
 	if model == "" {
 		return false
 	}
-	if isGeminiTextPricingModel(model) {
+	if isGeminiTextPricingModel(model) || isDeepSeekModel(model) {
 		_, err := s.GetModelPricing(model)
 		return err == nil
 	}
@@ -1645,9 +1638,9 @@ func (s *BillingService) HasIdentifiedPositiveTokenPricing(model string) bool {
 	if model == "" {
 		return false
 	}
-	if isGeminiTextPricingModel(model) {
-		_, err := s.GetModelPricing(model)
-		return err == nil
+	if isGeminiTextPricingModel(model) || isDeepSeekModel(model) {
+		p, err := s.GetModelPricing(model)
+		return err == nil && (p.InputPricePerToken > 0 || p.OutputPricePerToken > 0)
 	}
 	if s.pricingService != nil {
 		if pricing := s.pricingService.GetIdentifiedModelPricing(model); pricing != nil && !pricing.TokenPricingAbsent {
@@ -1660,7 +1653,7 @@ func (s *BillingService) HasIdentifiedPositiveTokenPricing(model string) bool {
 
 // GetModelPricing 获取模型价格配置
 func (s *BillingService) GetModelPricing(model string) (*ModelPricing, error) {
-	// 无显式计费时点，DeepSeek pro→Flash 切换按当前时刻判定。
+	// Apply time-dependent catalog policies at the current time.
 	return s.getModelPricingAt(model, timezone.Now())
 }
 
@@ -1676,9 +1669,7 @@ func (s *BillingService) CacheStoragePricePerTokenHour(model string) float64 {
 	return builtinGeminiCacheStoragePrice(model)
 }
 
-// getModelPricingAt 是 GetModelPricing 的带计费时点内部变体：pricingAt 显式
-// 驱动 DeepSeek pro→Flash 切换判定（切换点前 Pro 价、之后 Flash 价），使
-// 展示/估算路径可与历史补账同刻复算，测试也能用固定时点钉住断言。
+// getModelPricingAt resolves the catalog at the supplied billing instant.
 //
 // 两级查价：字面名完整跑一遍查找链（LiteLLM → fallback），未命中且名含
 // ":tag" 时用剥 tag 名重查一次（pricingAt 原样传递）。字面优先：bedrock
@@ -1730,7 +1721,7 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 	// 1. 优先从动态价格服务获取
 	if s.pricingService != nil {
 		var litellmPricing *LiteLLMModelPricing
-		if identifiedOnly || geminiText {
+		if identifiedOnly || geminiText || isDeepSeekModel(model) {
 			litellmPricing = s.pricingService.GetIdentifiedModelPricing(model)
 		} else {
 			litellmPricing = s.pricingService.GetModelPricing(model)
@@ -1740,8 +1731,13 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 		// 无 fallback 则 fail-closed（ErrModelPricingUnavailable）。
 		// 图片计费路径（getDefaultImagePrice / getImageUnitPrice）直接读
 		// PricingService，不受影响。
-		if litellmPricing != nil && (litellmPricing.TokenPricingAbsent || (geminiText && !completeGeminiTokenPricing(litellmPricing))) {
+		if litellmPricing != nil && (litellmPricing.TokenPricingAbsent || (geminiText && !completeTextTokenPricing(litellmPricing))) {
 			litellmPricing = nil
+		}
+		if isDeepSeekModel(model) && deepseekOfficialTariff(model) == "" && litellmPricing != nil {
+			if !isDeepSeekTextModel(model) || (litellmPricing.Mode != "" && litellmPricing.Mode != "chat" && litellmPricing.Mode != "completion") || !completeTextTokenPricing(litellmPricing) {
+				litellmPricing = nil
+			}
 		}
 		if litellmPricing != nil {
 			// 启用 5m/1h 分类计费的条件：
@@ -1781,6 +1777,8 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 	var fallback *ModelPricing
 	if geminiText {
 		fallback = s.fallbackPrices[geminiTextFallbackModel(model)]
+	} else if isDeepSeekModel(model) {
+		fallback = s.fallbackPrices[deepseekOfficialTariff(model)]
 	} else if identifiedOnly {
 		fallback = s.fallbackPrices[model]
 	} else {
@@ -1907,6 +1905,7 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, 
 		if err != nil {
 			return nil, err
 		}
+		pricing = deepseekPricingAt(pricing, input.PricingAt)
 		breakdown := s.computeTokenBreakdown(pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongContextBilling)
 		applyCostBreakdownMultiplier(breakdown, reasoningEffortBillingMultiplier(input.ReasoningEffort, pricing.ReasoningEffortMultipliers))
 		return breakdown, nil
@@ -1968,8 +1967,7 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 		return nil, fmt.Errorf("no pricing available for model: %s: %w", input.Model, ErrModelPricingUnavailable)
 	}
 
-	// 计费时点：优先请求级 PricingAt（历史补账与 DeepSeek pro→Flash 切换判定
-	// 同源），零值回退当前时刻。
+	// Use the request instant for peak periods and time-dependent model policies.
 	pricingAt := input.PricingAt
 	if pricingAt.IsZero() {
 		pricingAt = timezone.Now()
@@ -1983,20 +1981,8 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 	// 06:00–10:00 UTC，仅工作日；北京时间周末全天低谷）按 2× 低谷价计费。
 	// 仅作用于默认价卡（Source=LiteLLM，无分组/渠道自定义定价）——分组/渠道
 	// 自定义定价及 override_file 显式覆盖的字段不叠加。先克隆再乘，避免污染共享价卡。
-	if resolved.Source == PricingSourceLiteLLM && isDeepSeekModel(input.Model) {
-		if mult := deepseekPeakMultiplierAt(pricingAt); mult > 1 {
-			cloned := *pricing
-			if !cloned.priceOverrides.input {
-				cloned.InputPricePerToken *= mult
-			}
-			if !cloned.priceOverrides.output {
-				cloned.OutputPricePerToken *= mult
-			}
-			if !cloned.priceOverrides.cacheRead {
-				cloned.CacheReadPricePerToken *= mult
-			}
-			pricing = &cloned
-		}
+	if resolved.Source == PricingSourceLiteLLM {
+		pricing = deepseekPricingAt(pricing, pricingAt)
 	}
 
 	// 官方长上下文阶梯仅在无区间定价时应用（区间定价已包含上下文分层）。
@@ -2270,6 +2256,9 @@ func (s *BillingService) calculateCostInternalWithPolicy(
 		return nil, err
 	}
 
+	if channelPricing == nil {
+		pricing = deepseekPricingAt(pricing, timezone.Now())
+	}
 	return s.computeTokenBreakdown(pricing, tokens, rateMultiplier, serviceTier, longContextBillingEnabled), nil
 }
 
@@ -2277,7 +2266,7 @@ func (s *BillingService) calculateCostInternalWithPolicy(
 // 强制覆盖；GPT-5.6 缺 cache_write 价时按官方规则补 1.25 倍输入价；Fast/priority
 // 档按业务倍率改写（本地/远程目录的 priority 价可能沿用官方旧口径）。长上下文
 // 阶梯不在此处补齐：一律由目录数据（above_XXXk 折算或显式 long_context_* 字段）
-// 驱动。强制 DeepSeek 官方价且无显式计费时点（pro→Flash 切换按当前时刻判定），
+// 驱动。强制 DeepSeek 官方价且无显式计费时点，
 // 供无既有时点的策略修正场景与测试使用；计费/展示主路径分别经
 // calculateTokenCost 与 getModelPricingAt 显式传时点，分组/渠道自定义定价
 // 用 applyModelSpecificPricingPolicyEx 关闭强制，保留运营者配置。
@@ -2294,20 +2283,14 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 	if pricing == nil {
 		return nil
 	}
-	// DeepSeek 模型：目录/回退数据使用官方低谷价；override_file 显式覆盖的字段保留。
-	// （Flash 三档为 2026-09-10 官方降价后口径）。这是覆盖远端旧价的关键——远端
-	// 仓库不可改，生产会先拉到旧价，必须在此兜底修正；克隆后再覆盖，避免污染
-	// 共享 fallbackPrices 指针。
-	// 档位判定：含 "deepseek-v4-pro" 的版本化名称（如 deepseek-v4-pro-0813）归 pro 档，
-	// 其余 deepseek-*（含已停服的 chat/reasoner 与未知型号）统一归 flash 档。
-	// 2026-09-14 04:00 UTC 起上游把 pro 请求路由到 V4.1-Flash，pro 档改按
-	// Flash 三档价计费；历史时点（早于切换时刻）仍按 Pro 价。
-	// 高峰时段倍率不在本函数处理，由 calculateTokenCost 按 deepseekPeakMultiplierAt
-	// 对默认价卡另行叠加（分组/渠道自定义定价不叠加）。
-	if forceDeepSeekRates && isDeepSeekModel(model) {
+	// Canonical rates replace stale catalog data during lookup. A retained source
+	// card marks an already-priced customer card when settlement reapplies policy.
+	tariff := deepseekOfficialTariff(model)
+	if forceDeepSeekRates && tariff != "" && pricing.sourceTokenPricing == nil {
 		cloned := *pricing
+		cloned.deepseekOfficialRates = true
 		inputPrice, outputPrice, cacheReadPrice := deepseekFlashOffPeakInputPrice, deepseekFlashOffPeakOutputPrice, deepseekFlashOffPeakCacheRead
-		if isDeepSeekProModel(model) && !deepseekProBilledAsFlash(pricingAt) {
+		if tariff == "deepseek-v4-pro" {
 			inputPrice, outputPrice, cacheReadPrice = deepseekProOffPeakInputPrice, deepseekProOffPeakOutputPrice, deepseekProOffPeakCacheRead
 		}
 		if !cloned.priceOverrides.input {

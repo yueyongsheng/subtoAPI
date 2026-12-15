@@ -229,3 +229,13 @@ func TestOllamaCloudPricingPreflight_AnthropicNativePathRejectsUnpriced(t *testi
 	assertPricingPreflightRejected(t, c, upstream, rec, err, "totally-unpriced-model")
 	require.Equal(t, "error", gjson.Get(rec.Body.String(), "type").String(), "/v1/messages 入站必须使用 Anthropic 错误信封")
 }
+
+func TestDeepseekPricingPreflightRejectsUnpricedForward(t *testing.T) {
+	upstream := &httpUpstreamRecorder{err: errors.New("must not reach upstream")}
+	svc := newPricingPreflightTestService(upstream, 0, nil)
+	account := adaptiveProtocolTestAccount(PlatformDeepseek, nil)
+	body := []byte(`{"model":"deepseek-unpriced","input":"test pricing"}`)
+	c, rec, ctx := pricingPreflightContext("/v1/responses", body, nil)
+	_, err := svc.Forward(ctx, c, account, body)
+	assertPricingPreflightRejected(t, c, upstream, rec, err, "deepseek-unpriced")
+}

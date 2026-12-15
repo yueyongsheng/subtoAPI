@@ -780,7 +780,7 @@ func TestResolveAccountStatsCost_DeepSeekPricingPriority(t *testing.T) {
 		{name: "custom_rule", customRule: true, want: 1},
 		{name: "custom_rule_before_customer_price", customRule: true, applyPricing: true, want: 1},
 		{name: "customer_price", applyPricing: true, want: 0.75},
-		{name: "no_channel", noChannel: true},
+		{name: "no_channel", noChannel: true, want: 1000 * 1.5e-7 * 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			channel := &Channel{
@@ -804,10 +804,7 @@ func TestResolveAccountStatsCost_DeepSeekPricingPriority(t *testing.T) {
 			}
 			cost := resolveAccountStatsCost(context.Background(), cs, newTestBillingService(),
 				1, groupID, "deepseek-v4-flash", UsageTokens{InputTokens: 1000}, 1, 0.75, "", peak, true, 1)
-			if tt.noChannel {
-				require.Nil(t, cost)
-				return
-			}
+
 			require.NotNil(t, cost)
 			require.InDelta(t, tt.want, *cost, 1e-12)
 		})
