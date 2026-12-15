@@ -9,9 +9,11 @@ permissions:
 
 jobs:
   shell:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: 39d24370a274dcfcfee11be3f9795c76b73e5f1b
       - name: Check deployment scripts
         run: |
           /bin/bash -n deploy/apple-container.sh
@@ -25,6 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: 39d24370a274dcfcfee11be3f9795c76b73e5f1b
       - name: Check Docker Compose simple mode environment
         run: /bin/sh deploy/tests/docker-compose-simple-mode-env-test.sh
       - uses: actions/setup-go@v6
@@ -47,6 +51,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: 39d24370a274dcfcfee11be3f9795c76b73e5f1b
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
@@ -67,6 +73,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: 39d24370a274dcfcfee11be3f9795c76b73e5f1b
       - uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod
@@ -87,6 +95,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: 39d24370a274dcfcfee11be3f9795c76b73e5f1b
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
