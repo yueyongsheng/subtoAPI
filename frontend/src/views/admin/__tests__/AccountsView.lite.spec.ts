@@ -3,6 +3,8 @@ import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 
 import AccountsView from '../AccountsView.vue'
+import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
+import GroupBadge from '@/components/common/GroupBadge.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
 
 const {
@@ -84,11 +86,6 @@ const DataTableStub = defineComponent({
   `
 })
 
-const AccountGroupsCellStub = defineComponent({
-  props: { groups: { type: Array, default: () => [] } },
-  template: '<span data-test="account-groups">{{ groups.map(group => group.name).join(",") }}</span>'
-})
-
 const EditAccountModalStub = defineComponent({
   props: { show: Boolean, account: { type: Object, default: null }, proxies: Array },
   template: '<div data-test="edit-account">{{ show ? account?.name : "" }}</div>'
@@ -135,7 +132,6 @@ function mountView(stubActionMenu = true, realUsageCell = false) {
         AccountCapacityCell: true,
         AccountStatusIndicator: true,
         AccountTodayStatsCell: true,
-        AccountGroupsCell: AccountGroupsCellStub,
         AccountUsageCell: !realUsageCell,
         UpstreamBillingRateCell: true,
         HelpTooltip: true,
@@ -388,11 +384,28 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
-  it('maps group_ids through the group catalog for the table cell', async () => {
+  it('shows each bound group with its catalog rate, including subscriptions and overflow groups', async () => {
+    const catalog = [
+      { id: 1, name: 'Standard', rate_multiplier: 1.18 },
+      { id: 2, name: 'Pro', subscription_type: 'subscription', rate_multiplier: 1.88 },
+      { id: 3, name: 'Free', rate_multiplier: 0 },
+      { id: 4, name: 'Enterprise', rate_multiplier: 1.4 },
+      { id: 5, name: 'Legacy' }
+    ]
+    getAllGroups.mockResolvedValue(catalog)
+    listAccounts.mockResolvedValueOnce({
+      items: [{ ...listRow, group_ids: [2, 3, 1, 5, 4] }], total: 1, page: 1, page_size: 20, pages: 1
+    })
     const wrapper = mountView()
     await flushPromises()
 
-    expect(wrapper.get('[data-test="account-groups"]').text()).toBe('codex')
+    const cell = wrapper.getComponent(AccountGroupsCell)
+    const badges = () => cell.findAllComponents(GroupBadge).map(badge => badge.text().replace(/\s/g, ''))
+    const visible = ['Pro1.88x', 'Free0x', 'Standard1.18x']
+    expect(badges()).toEqual(visible)
+    expect(cell.get('button').text()).toBe('+2')
+    await cell.get('button').trigger('click')
+    expect(badges().slice(visible.length)).toEqual([...visible, 'Legacy', 'Enterprise1.4x'])
     wrapper.unmount()
   })
 
