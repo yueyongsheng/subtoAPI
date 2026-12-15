@@ -13,18 +13,21 @@ import (
 // The optional deployment feed contains the supplier's 1x token prices. Group and
 // account IDs select supplier plans. Nothing in the feed contains customer markups.
 type deepseekSupplierFeed struct {
-	Groups   map[int64][]int64           `json:"groups"`
-	Accounts map[int64]int64             `json:"accounts"`
-	Aliases  map[int64]map[string]string `json:"aliases"`
-	Plans    map[int64]struct {
+	// CatalogModels contains non-DeepSeek IDs advertised by mixed supplier plans (display only).
+	CatalogModels map[int64][]string          `json:"catalog_models"`
+	Groups        map[int64][]int64           `json:"groups"`
+	Accounts      map[int64]int64             `json:"accounts"`
+	Aliases       map[int64]map[string]string `json:"aliases"`
+	Plans         map[int64]struct {
 		Discount *float64                       `json:"discount"`
 		Models   map[string]ChannelModelPricing `json:"models"`
 	} `json:"plans"`
 }
 type deepseekSupplierCatalog struct {
-	groups    map[int64]map[string]ChannelModelPricing
-	accounts  map[int64]map[string]ChannelModelPricing
-	discounts map[int64]float64
+	catalogModels map[int64]map[string]bool
+	groups        map[int64]map[string]ChannelModelPricing
+	accounts      map[int64]map[string]ChannelModelPricing
+	discounts     map[int64]float64
 }
 
 func parseDeepseekSupplierFeed(data []byte) (*deepseekSupplierCatalog, error) {
@@ -49,7 +52,15 @@ func parseDeepseekSupplierFeed(data []byte) (*deepseekSupplierCatalog, error) {
 			}
 		}
 	}
+	result.catalogModels = make(map[int64]map[string]bool)
 	for group, ids := range f.Groups {
+		names := make(map[string]bool)
+		for _, name := range f.CatalogModels[group] {
+			if name != "" && !isDeepSeekModel(name) {
+				names[name] = true
+			}
+		}
+		result.catalogModels[group] = names
 		merged := make(map[string]ChannelModelPricing)
 		for _, id := range ids {
 			plan, ok := f.Plans[id]
