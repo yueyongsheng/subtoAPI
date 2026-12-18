@@ -47,14 +47,8 @@ type anthropicNativeLinePump struct {
 	queueBudget *sseQueueBudget
 }
 
-type upstreamLineScanner interface {
-	Scan() bool
-	Text() string
-	Err() error
-}
-
 // newAnthropicNativeLinePump 启动泵 goroutine；调用方 defer pump.stop()。
-func newAnthropicNativeLinePump(scanner upstreamLineScanner, interval time.Duration, configs ...*config.Config) *anthropicNativeLinePump {
+func newAnthropicNativeLinePump(scanner openAISSELineScanner, interval time.Duration, configs ...*config.Config) *anthropicNativeLinePump {
 	var cfg *config.Config
 	if len(configs) > 0 {
 		cfg = configs[0]
