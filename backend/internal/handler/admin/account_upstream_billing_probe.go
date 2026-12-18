@@ -154,21 +154,42 @@ func (h *AccountHandler) ProbeUpstreamBillingBatch(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrUpstreamBillingProbeUnavailable)
 		return
 	}
+	ids := bindBillingBatchIDs(c)
+	if ids != nil {
+		response.Success(c, gin.H{"results": h.upstreamBillingProbe.ProbeAccounts(c.Request.Context(), ids)})
+	}
+}
+
+func (h *AccountHandler) CheckUpstreamBillingRates(c *gin.Context) {
+	ids := bindBillingBatchIDs(c)
+	if ids == nil {
+		return
+	}
+	results, err := h.upstreamBillingProbe.CheckBillingRates(c.Request.Context(), ids)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	response.Success(c, gin.H{"results": results})
+}
+
+func bindBillingBatchIDs(c *gin.Context) []int64 {
 	var req upstreamBillingProbeBatchRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
-		return
+		return nil
 	}
 	if len(req.AccountIDs) == 0 || len(req.AccountIDs) > service.UpstreamBillingProbeMaxBatchSize {
 		response.BadRequest(c, "account_ids must contain between 1 and 20 items")
-		return
+		return nil
 	}
 	seen := make(map[int64]struct{}, len(req.AccountIDs))
 	accountIDs := make([]int64, 0, len(req.AccountIDs))
 	for _, accountID := range req.AccountIDs {
 		if accountID <= 0 {
 			response.BadRequest(c, "account_ids must contain positive IDs")
-			return
+			return nil
 		}
 		if _, exists := seen[accountID]; exists {
 			continue
@@ -176,5 +197,5 @@ func (h *AccountHandler) ProbeUpstreamBillingBatch(c *gin.Context) {
 		seen[accountID] = struct{}{}
 		accountIDs = append(accountIDs, accountID)
 	}
-	response.Success(c, gin.H{"results": h.upstreamBillingProbe.ProbeAccounts(c.Request.Context(), accountIDs)})
+	return accountIDs
 }

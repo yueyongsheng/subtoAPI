@@ -20,6 +20,7 @@ func setupUpstreamBillingProbeRouter() *gin.Engine {
 	router := gin.New()
 	router.GET("/admin/accounts/upstream-billing-probe/settings", handler.GetUpstreamBillingProbeSettings)
 	router.POST("/admin/accounts/upstream-billing-probe/batch", handler.ProbeUpstreamBillingBatch)
+	router.POST("/admin/accounts/upstream-billing-probe/check", handler.CheckUpstreamBillingRates)
 	router.POST("/admin/accounts/upstream-billing-probe/group-preview", handler.PreviewUpstreamGroup)
 	router.PUT("/admin/accounts/:id/upstream-billing-probe", handler.SetUpstreamBillingProbeEnabled)
 	return router
@@ -61,6 +62,15 @@ func TestAccountHandlerProbeUpstreamBillingBatchValidatesIDs(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/admin/accounts/upstream-billing-probe/batch", bytes.NewBufferString(body))
 		request.Header.Set("Content-Type", "application/json")
 		router.ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusBadRequest, recorder.Code)
+	}
+}
+
+func TestCheckBillingRatesRequiresBoundedIDs(t *testing.T) {
+	router := setupUpstreamBillingProbeRouter()
+	for _, body := range []string{`{"account_ids":[]}`, `{"account_ids":[-1]}`, `{"account_ids":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]}`} {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/admin/accounts/upstream-billing-probe/check", bytes.NewBufferString(body)))
 		require.Equal(t, http.StatusBadRequest, recorder.Code)
 	}
 }

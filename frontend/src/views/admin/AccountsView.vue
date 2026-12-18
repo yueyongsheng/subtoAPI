@@ -22,6 +22,9 @@
             @create="showCreate = true"
           >
             <template #before>
+              <button v-if="!authStore.isSimpleMode" class="btn btn-secondary" data-testid="rate-check-open" @click="showRateCheck = true">
+                <Icon name="trendingUp" size="sm" />{{ t('admin.accounts.rateCheck.title') }}
+              </button>
               <button class="btn btn-secondary" data-testid="oauth-health-open" @click="openOAuthHealth">
                 <Icon name="shield" size="sm" />{{ t('admin.accounts.oauthHealth.button') }}
               </button>
@@ -498,6 +501,10 @@
       </template>
       <template #pagination><Pagination v-if="pagination.total > 0" :page="pagination.page" :total="pagination.total" :page-size="pagination.page_size" @update:page="handlePageChange" @update:pageSize="handlePageSizeChange" /></template>
     </TablePageLayout>
+    <RateCheckDialog
+      v-if="showRateCheck" ref="rateCheckDialog" :user-id="authStore.user?.id ?? 0"
+      @close="showRateCheck = false" @groups="groups = $event" @edit="editCheckedAccount"
+    />
     <OAuthHealthDialog :show="showOAuthHealth" :group-id="oauthHealthGroupID" :scope-label="oauthHealthScopeLabel" @close="showOAuthHealth = false" @updated="reload" />
     <OAuthQualityDialog :show="showOAuthQuality" :group-id="oauthQualityGroupID" :scope-label="oauthQualityScopeLabel" :groups="groups" :initial-types="oauthQualityTypes" :initial-account-ids="selIds" @close="showOAuthQuality = false" />
     <CreateAccountModal :show="showCreate" :proxies="proxies" :groups="groups" @close="showCreate = false" @created="handleAccountsCreated" />
@@ -562,6 +569,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { CreateAccountModal, EditAccountModal, BulkEditAccountModal, SyncFromCrsModal, TempUnschedStatusModal } from '@/components/account'
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
 import OAuthHealthDialog from '@/components/admin/account/OAuthHealthDialog.vue'
+import RateCheckDialog from '@/components/admin/account/RateCheckDialog.vue'
 import OAuthQualityDialog from '@/components/admin/account/OAuthQualityDialog.vue'
 import OAuthHealthBadge from '@/components/admin/account/OAuthHealthBadge.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
@@ -605,6 +613,8 @@ const authStore = useAuthStore()
 
 const proxies = ref<AccountProxy[]>([])
 const groups = ref<AdminGroup[]>([])
+const showRateCheck = ref(false)
+const rateCheckDialog = ref<InstanceType<typeof RateCheckDialog> | null>(null)
 const showOAuthHealth = ref(false)
 const oauthHealthGroupID = ref<number | null>(null)
 const oauthHealthScopeLabel = ref('')
@@ -1516,6 +1526,7 @@ watch(accounts, (rows) => {
 
 const isAnyModalOpen = computed(() => {
   return (
+    showRateCheck.value ||
     showOAuthHealth.value ||
     showCreate.value ||
     showEdit.value ||
@@ -1998,9 +2009,10 @@ const loadAccountDetails = async (account: Pick<AccountListItem, 'id'>): Promise
   }
 }
 
-const handleEdit = async (a: AccountListItem) => {
+const editCheckedAccount = (id: number) => handleEdit({ id }, rateCheckDialog.value)
+const handleEdit = async (a: Pick<AccountListItem, 'id'>, fromCheck?: typeof rateCheckDialog.value) => {
   const account = await loadAccountDetails(a)
-  if (!account) return
+  if (!account || (fromCheck && fromCheck !== rateCheckDialog.value)) return
   edAcc.value = account
   showEdit.value = true
 }
@@ -2411,6 +2423,7 @@ const handleProbeUpstreamBilling = async (account: Account) => {
   }
 }
 const handleAccountUpdated = (updatedAccount: Account) => {
+  rateCheckDialog.value?.updateAccount(updatedAccount)
   patchAccountInList(updatedAccount)
   enterAutoRefreshSilentWindow()
 }

@@ -24,6 +24,7 @@ import type {
   CheckMixedChannelRequest,
   CheckMixedChannelResponse,
   UpstreamBillingProbeResult,
+  UpstreamBillingProbeStatus,
   UpstreamBillingProbeSettings,
   UpstreamBillingRatesResponse,
   OllamaCloudUsageSettings,
@@ -1067,6 +1068,23 @@ export async function previewUpstreamGroup(source: UpstreamGroupSource, signal?:
   return fields
 }
 
+export interface BillingRateCheck {
+  account_id: number
+  name: string
+  group_ids: number[] | null
+  status: UpstreamBillingProbeStatus | 'skipped'
+  rate?: number
+}
+
+export async function checkBillingRates(accountIds: number[], signal: AbortSignal): Promise<BillingRateCheck[]> {
+  const { data } = await apiClient.post<{ results: BillingRateCheck[] }>(
+    '/admin/accounts/upstream-billing-probe/check',
+    { account_ids: accountIds },
+    { signal, timeout: 60_000 }
+  )
+  return data.results
+}
+
 export async function probeUpstreamBillingBatch(accountIds: number[]): Promise<UpstreamBillingProbeResult[]> {
   const { data } = await apiClient.post<{ results: UpstreamBillingProbeResult[] }>(
     '/admin/accounts/upstream-billing-probe/batch',
@@ -1209,6 +1227,7 @@ export const accountsAPI = {
   probeUpstreamBilling,
   previewUpstreamGroup,
   probeUpstreamBillingBatch,
+  checkBillingRates,
   getOllamaCloudUsageSettings,
   updateOllamaCloudUsageSettings,
   getOllamaCloudUsage,
