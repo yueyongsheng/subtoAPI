@@ -177,7 +177,10 @@ func ollamaCloudModelUnpricedForBilling(ctx context.Context, resolver *ModelPric
 	if resolver == nil {
 		return false
 	}
-	group := ollamaCloudBillingGroupFromContext(ctx)
+	return modelUnpricedInBillingGroup(ctx, resolver, model, ollamaCloudBillingGroupFromContext(ctx))
+}
+
+func modelUnpricedInBillingGroup(ctx context.Context, resolver *ModelPricingResolver, model string, group *Group) bool {
 	var groupID *int64
 	if group != nil {
 		gid := group.ID
@@ -205,22 +208,30 @@ func ollamaCloudModelUnpricedForBilling(ctx context.Context, resolver *ModelPric
 	return resolver.GetIntervalPricing(resolved, 1) == nil
 }
 
-// Composite groups choose a billing model per route. An upstream alias alone
-// is not sufficient to reject those requests. The DeepSeek-group preflight
-// applies only to the native group's DeepSeek model inventory.
-func deepseekRequestNeedsPricingCheck(ctx context.Context, c *gin.Context, model string) bool {
-	if !isDeepSeekModel(model) {
+// Composite groups can have a different billing model per route. Only a native
+// group with a full supplier feed requires a price for every mixed-plan model.
+func deepseekModelUnpriced(ctx context.Context, c *gin.Context, resolver *ModelPricingResolver, model string) bool {
+	if resolver == nil {
 		return false
 	}
+	group := ollamaCloudBillingGroupFromContext(ctx)
 	if c != nil {
 		if value, ok := c.Get("api_key"); ok {
 			if key, ok := value.(*APIKey); ok && key != nil && key.Group != nil {
-				return key.Group.Platform == PlatformDeepseek
+				group = key.Group
 			}
 		}
 	}
-	group := ollamaCloudBillingGroupFromContext(ctx)
-	return group == nil || group.Platform == PlatformDeepseek
+	if group != nil && group.Platform != PlatformDeepseek {
+		return false
+	}
+	if !isDeepSeekModel(model) {
+		cat := resolver.billingService.supplierCatalog()
+		if group == nil || cat == nil || !cat.fullInventory || cat.groups[group.ID] == nil {
+			return false
+		}
+	}
+	return modelUnpricedInBillingGroup(ctx, resolver, model, group)
 }
 
 // enforceOllamaCloudRequestPricingPreflight 在上游 I/O 之前对 ollama_cloud 出站做
@@ -236,8 +247,13 @@ func (s *OpenAIGatewayService) enforceOllamaCloudRequestPricingPreflight(ctx con
 		return nil
 	}
 	model := strings.TrimSpace(modelField.String())
-	if account.Platform == PlatformDeepseek && !deepseekRequestNeedsPricingCheck(ctx, c, model) {
-		return nil
+	if account.Platform == PlatformDeepseek {
+		if !deepseekModelUnpriced(ctx, c, s.resolver, model) {
+			return nil
+		}
+		err := &openAIOllamaCloudUnpricedModelError{model: model}
+		respondOpenAIOllamaCloudUnpricedModelError(c, err)
+		return err
 	}
 	if model == "" {
 		err := &openAIOllamaCloudUnpricedModelError{model: ""}
@@ -264,8 +280,13 @@ func (s *GatewayService) enforceOllamaCloudRequestPricingPreflight(ctx context.C
 	if model == "" {
 		model = strings.TrimSpace(fallbackModel)
 	}
-	if account.Platform == PlatformDeepseek && !deepseekRequestNeedsPricingCheck(ctx, c, model) {
-		return nil
+	if account.Platform == PlatformDeepseek {
+		if !deepseekModelUnpriced(ctx, c, s.resolver, model) {
+			return nil
+		}
+		err := &openAIOllamaCloudUnpricedModelError{model: model}
+		respondOpenAIOllamaCloudUnpricedModelError(c, err)
+		return err
 	}
 	if model == "" {
 		if !modelField.Exists() {

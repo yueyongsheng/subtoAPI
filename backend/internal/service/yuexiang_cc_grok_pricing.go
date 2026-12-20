@@ -17,6 +17,12 @@ func applyYuexiangTextBasePricePolicy(model string, pricing *ModelPricing) *Mode
 		return pricing
 	}
 
+	return markedUpTokenPricing(pricing, keepSource, deepseek)
+}
+
+// Supplier cards have already been identified by group and exact model ID.
+// They share the text markup without enabling a global markup for that family.
+func markedUpTokenPricing(pricing *ModelPricing, keepSource, respectOverrides bool) *ModelPricing {
 	cloned := *pricing
 	if keepSource {
 		cloned.sourceTokenPricing = pricing
@@ -32,7 +38,7 @@ func applyYuexiangTextBasePricePolicy(model string, pricing *ModelPricing) *Mode
 	cloned.CacheCreation5mPrice *= yuexiangTextBasePriceMultiplier
 	cloned.CacheCreation1hPrice *= yuexiangTextBasePriceMultiplier
 	// Explicit override-file prices for DeepSeek are final operator rates.
-	if deepseek {
+	if respectOverrides {
 		if pricing.priceOverrides.input {
 			cloned.InputPricePerToken = pricing.InputPricePerToken
 		}

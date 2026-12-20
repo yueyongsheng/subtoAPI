@@ -1447,7 +1447,7 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		return
 	}
 
-	if len(availableModels) > 0 || (platform == service.PlatformOpenAI && availableModels != nil) {
+	if len(availableModels) > 0 || ((platform == service.PlatformOpenAI || platform == service.PlatformDeepseek) && availableModels != nil) {
 		writeModelsList(c, platform, availableModels)
 		return
 	}

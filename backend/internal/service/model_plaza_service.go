@@ -194,14 +194,6 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 					if supplier := s.billingService.supplierGroupPricing(gid, name); supplier != nil {
 						priced = supplier.BasePricing != nil
 					}
-					// Mixed plans retain the operator's routed non-DeepSeek inventory if the
-					// supplier lists it and the existing billing catalog resolves a positive price.
-					if !priced {
-						if c := s.billingService.supplierCatalog(); c != nil && c.catalogModels[gid][name] {
-							price, err := s.billingService.GetModelPricing(name)
-							priced = err == nil && price.InputPricePerToken > 0 && price.OutputPricePerToken > 0
-						}
-					}
 					if !strings.Contains(name, "*") && group.ModelAllowlist.Allows(name) && priced {
 						models = append(models, SupportedModel{Name: name, Platform: group.Platform})
 					}

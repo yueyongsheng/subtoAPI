@@ -1285,6 +1285,11 @@ func (s *GatewayService) hasResolvableTokenPricing(ctx context.Context, model st
 	if s.billingService == nil {
 		return false
 	}
+	if apiKey != nil && apiKey.GroupID != nil {
+		if resolved := s.billingService.supplierGroupPricing(*apiKey.GroupID, model); resolved != nil {
+			return resolved.BasePricing != nil
+		}
+	}
 	_, err := s.billingService.GetModelPricing(model)
 	return err == nil
 }

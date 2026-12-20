@@ -1538,6 +1538,24 @@ func (s *GatewayService) listModelCatalogAccounts(ctx context.Context, groupID *
 }
 
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
+	models := s.availableAccountModels(ctx, groupID, platform)
+	// Filter after the mapping cache: a refreshed feed can withdraw a price
+	// without any change to the account or its routing configuration.
+	if groupID != nil && platform == PlatformDeepseek {
+		if cat := s.billingService.supplierCatalog(); cat != nil && cat.fullInventory && cat.groups[*groupID] != nil {
+			priced := make([]string, 0, len(models))
+			for _, name := range models {
+				if _, ok := cat.groups[*groupID][strings.ToLower(strings.TrimSpace(name))]; ok {
+					priced = append(priced, name)
+				}
+			}
+			return priced
+		}
+	}
+	return models
+}
+
+func (s *GatewayService) availableAccountModels(ctx context.Context, groupID *int64, platform string) []string {
 	cacheKey := modelsListCacheKey(groupID, platform)
 	if s.modelsListCache != nil {
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
