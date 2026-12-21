@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
@@ -231,18 +232,27 @@ func TestCNProviderAnthropicUsageBillsUncachedInput(t *testing.T) {
 			uncachedInput := max(openAIUsage.InputTokens-openAIUsage.CacheReadInputTokens-openAIUsage.CacheCreationInputTokens, 0)
 			require.Equal(t, tt.wantInput, uncachedInput)
 
-			cost, err := billing.CalculateCost(tt.model, UsageTokens{
+			tokens := UsageTokens{
 				InputTokens:         uncachedInput,
 				OutputTokens:        openAIUsage.OutputTokens,
 				CacheCreationTokens: openAIUsage.CacheCreationInputTokens,
 				CacheReadTokens:     openAIUsage.CacheReadInputTokens,
-			}, 1)
-			require.NoError(t, err)
-			require.Positive(t, cost.InputCost, "uncached input must contribute to the final charge")
-
+			}
+			// GetModelPricing returns the base tariff. Exercise both periods on a
+			// fixed Monday so this assertion never depends on the CI runner's clock.
 			pricing, err := billing.GetModelPricing(tt.model)
 			require.NoError(t, err)
-			require.InDelta(t, float64(tt.wantInput)*pricing.InputPricePerToken, cost.InputCost, 1e-12)
+			for _, hour := range []int{12, 2} {
+				at := time.Date(2026, 8, 24, hour, 0, 0, 0, time.UTC)
+				cost, err := billing.CalculateCostUnified(CostInput{Model: tt.model, Tokens: tokens, RateMultiplier: 1, PricingAt: at})
+				require.NoError(t, err)
+				require.Positive(t, cost.InputCost, "uncached input must contribute to the final charge")
+				multiplier := 1.0
+				if tt.model == "deepseek-v4-flash" && hour == 2 {
+					multiplier = 2
+				}
+				require.InDelta(t, float64(tt.wantInput)*pricing.InputPricePerToken*multiplier, cost.InputCost, 1e-12, "at %s", at)
+			}
 		})
 	}
 }
