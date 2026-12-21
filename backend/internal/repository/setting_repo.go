@@ -130,7 +130,8 @@ func (r *settingRepository) SetMultiple(ctx context.Context, settings map[string
 }
 
 func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, error) {
-	settings, err := r.client.Setting.Query().All(ctx)
+	// Group images have their own authenticated API and may be several MB. Keep them out of global settings.
+	settings, err := r.client.Setting.Query().Where(setting.KeyNEQ(service.SettingKeySupportWeChat)).All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -145,4 +146,17 @@ func (r *settingRepository) GetAll(ctx context.Context) (map[string]string, erro
 func (r *settingRepository) Delete(ctx context.Context, key string) error {
 	_, err := r.client.Setting.Delete().Where(setting.KeyEQ(key)).Exec(ctx)
 	return err
+}
+
+// CompareAndSwapSupportQR changes the current and previous versions together, including across replicas.
+func (r *settingRepository) CompareAndSwapSupportQR(ctx context.Context, before, after string) (bool, error) {
+	if before == "" {
+		err := r.client.Setting.Create().SetKey(service.SettingKeySupportWeChat).SetValue(after).Exec(ctx)
+		if ent.IsConstraintError(err) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	n, err := r.client.Setting.Update().Where(setting.KeyEQ(service.SettingKeySupportWeChat), setting.ValueEQ(before)).SetValue(after).Save(ctx)
+	return n == 1, err
 }

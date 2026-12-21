@@ -111,32 +111,7 @@
             </p>
           </article>
 
-          <article class="card overflow-hidden" data-testid="support-wechat-group">
-            <div class="border-b border-gray-100 px-5 py-4 dark:border-dark-700">
-              <div class="flex items-center gap-3">
-                <div
-                  class="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-900/25 dark:text-emerald-300"
-                >
-                  <Icon name="users" size="md" />
-                </div>
-                <h3 class="text-sm font-semibold text-gray-900 dark:text-white">
-                  {{ t('support.wechatGroupTitle') }}
-                </h3>
-              </div>
-            </div>
-            <div class="bg-gray-50 p-5 dark:bg-dark-800/60">
-              <img
-                :src="contact.wechatGroupQrImage"
-                :alt="t('support.wechatGroupQrAlt')"
-                class="mx-auto aspect-[930/1497] w-full max-w-[294px] object-contain"
-                width="294"
-                height="473"
-              >
-            </div>
-            <p class="px-5 py-4 text-center text-xs leading-5 text-gray-500 dark:text-dark-400">
-              {{ t('support.wechatGroupHint') }}
-            </p>
-          </article>
+          <SupportWeChatCard />
         </aside>
       </div>
     </div>
@@ -148,6 +123,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
+import SupportWeChatCard from './SupportWeChatCard.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { SUPPORT_CONTACT } from '@/config/support'
 

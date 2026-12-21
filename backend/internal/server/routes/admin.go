@@ -584,6 +584,9 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 	adminSettings := admin.Group("/settings")
 	registerScopedAdminKeyRoutes(adminSettings, h, stepUpAuth)
 	{
+		adminSettings.GET("/support-wechat", h.Admin.Setting.GetSupportQR)
+		adminSettings.PUT("/support-wechat", h.Admin.Setting.PublishSupportQR)
+		adminSettings.POST("/support-wechat/restore", h.Admin.Setting.RestoreSupportQR)
 		adminSettings.GET("", h.Admin.Setting.GetSettings)
 		adminSettings.PUT("", h.Admin.Setting.UpdateSettings)
 		adminSettings.POST("/test-smtp", h.Admin.Setting.TestSMTPConnection)

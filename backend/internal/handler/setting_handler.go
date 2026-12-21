@@ -159,3 +159,14 @@ func publicLoginAgreementDocumentsToDTO(items []service.LoginAgreementDocument) 
 	}
 	return result
 }
+
+// GetSupportQR is mounted only under the authenticated panel routes.
+func (h *SettingHandler) GetSupportQR(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	view, err := h.settingService.GetSupportQR(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, view)
+}
