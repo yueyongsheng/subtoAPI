@@ -513,6 +513,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	grokIntentSourceBody := append([]byte(nil), body...)
 	_, grokExplicitToolsField := openAIWSHTTPBridgeRawField(grokIntentSourceBody, "tools")
 	grokExplicitToolIntent := account.Platform == PlatformGrok && hasGrokResponsesToolIntent(grokIntentSourceBody)
+	var nativeNames nativeNamespaceNames
+	if account.IsOpenAI() {
+		nativeNames = nativeNamespacesForRequest(body, nil)
+	}
 	var clientToolMapping apicompat.ResponsesClientToolMapping
 	functionToolUpstream := (account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey) || account.Platform == PlatformGrok
 	if functionToolUpstream {
@@ -887,6 +891,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if stamped, changed := createdAtStamper.Stamp(upstreamMessage, eventType); changed {
 			upstreamMessage = stamped
 		}
+		upstreamMessage = nativeNames.restore(upstreamMessage, eventType)
 		replayCollector.AddEvent(eventType, upstreamMessage)
 
 		var upstreamEventErr error

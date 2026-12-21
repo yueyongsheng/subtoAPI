@@ -12,6 +12,11 @@ import (
 // namespace identity contract.
 type ResponsesNamespaceName = NamespacedToolName
 
+// FlattenedName returns the same bounded wire name used by the chat bridge.
+func (n NamespacedToolName) FlattenedName() string {
+	return flattenNamespaceToolName(n.Namespace, n.Name)
+}
+
 // FlattenResponsesNamespaces converts Codex private namespace declarations into
 // public Responses function tools and rewrites namespace-qualified request calls.
 func FlattenResponsesNamespaces(req map[string]any) (map[string]ResponsesNamespaceName, bool, error) {

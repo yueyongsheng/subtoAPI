@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -58,6 +59,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	clearGrokResponsesClientToolMapping(c)
 	clearOpenAIResponsesClientToolMapping(c)
 	clearOpenAIResponsesNamespaceNames(c)
+	setNativeNamespaceNames(c, nil)
 	setCodexToolNameReverse(c, nil)
 	rememberOpenAIResponsesClientInstructions(c, body)
 	if _, err := s.prepareCodexAccountIdentitySource(ctx, c, account); err != nil {
@@ -241,6 +243,21 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		return s.forwardResponsesViaRawChatCompletions(ctx, c, account, body, startTime)
 	}
 	SetActualOpenAIUpstreamEndpoint(c, openAIResponsesUpstreamEndpoint)
+	if account.IsOpenAI() && !compactPath && len(openAIResponsesNamespaceNames(c)) == 0 {
+		setNativeNamespaceNames(c, nativeNamespacesForRequest(body, nil))
+		if account.IsOpenAIApiKey() && !passthroughEnabled && !responsesLite &&
+			wsDecision.Transport != OpenAIUpstreamTransportResponsesWebsocketV2 &&
+			!isOfficialOpenAIModelsBaseURL(account.GetOpenAIBaseURL()) {
+			if prepared, enabled := prepareNativeClientSearch(body); enabled {
+				if len(prepared) != len(body) {
+					body = prepared
+					originalBody = body
+					requestView = newOpenAIRequestView(body)
+				}
+				setOpenAIResponsesClientToolMapping(c, apicompat.ResponsesClientToolMapping{ToolSearch: true})
+			}
+		}
+	}
 	if account.IsOpenAI() && (account.IsOpenAIApiKey() || account.IsOpenAIOAuthLike()) {
 		normalizedReasoningBody, reasoningChanged, reasoningErr := normalizeOpenAIResponsesReasoningContentReplayWithInput(body, requestView.Input)
 		if reasoningErr != nil {

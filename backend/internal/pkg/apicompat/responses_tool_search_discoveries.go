@@ -38,6 +38,37 @@ func promoteResponsesToolSearchDiscoveries(req map[string]any) (bool, error) {
 	return true, nil
 }
 
+// DiscoveredResponsesNamespaces returns only new namespace declarations for
+// native Responses relays which expose client tool search as a function.
+// Leave the original request alone on any ambiguity or partial redeclaration.
+func DiscoveredResponsesNamespaces(tools, input []any) []any {
+	promoted, err := promotedResponsesToolSearchDiscoveries(tools, input)
+	if err != nil {
+		return nil
+	}
+	existing := make(map[string]bool)
+	for _, raw := range tools {
+		tool, _ := raw.(map[string]any)
+		if name := stringValue(tool["name"]); name != "" {
+			existing[name] = true
+		}
+	}
+	var result []any
+	for _, raw := range promoted {
+		tool, _ := raw.(map[string]any)
+		if stringValue(tool["type"]) != "namespace" {
+			continue
+		}
+		name := stringValue(tool["name"])
+		if existing[name] {
+			return nil
+		}
+		existing[name] = true
+		result = append(result, tool)
+	}
+	return result
+}
+
 func promotedResponsesToolSearchDiscoveries(tools, input []any) ([]any, error) {
 	if len(tools) == 0 || !hasResponsesToolSearchDeclaration(tools) || len(input) == 0 {
 		return nil, nil

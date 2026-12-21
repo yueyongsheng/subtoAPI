@@ -1085,6 +1085,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
+		var nativeNames nativeNamespaceNames
+		if account.IsOpenAI() {
+			nativeNames = nativeNamespacesForRequest(payload, nil)
+		}
 		responseModelObserver := &upstreamResponseModelObserver{}
 		if lease == nil {
 			return nil, errors.New("upstream websocket lease is nil")
@@ -1340,6 +1344,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						upstreamMessage = corrected
 					}
 				}
+				upstreamMessage = nativeNames.restore(upstreamMessage, eventType)
 				replayCollector.AddEvent(eventType, upstreamMessage)
 				// 客户端写出副本改写容量降载码：Codex 对 error/response.failed 中的
 				// server_is_overloaded / slow_down 判致命并终止会话，改写后走客户端

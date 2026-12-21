@@ -725,7 +725,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				streamEarlyErr = fmt.Errorf("restore Grok Responses client tool response: %w", restoreErr)
 				return
 			}
-			restoredData, restoreErr = restoreOpenAIResponsesNamespacePayload(c, restoredData)
+			restoredData, restoreErr = restoreOpenAIResponsesNamespaceEvent(c, restoredData, eventType)
 			if restoreErr != nil {
 				streamEarlyErr = fmt.Errorf("restore OpenAI namespace response: %w", restoreErr)
 				return

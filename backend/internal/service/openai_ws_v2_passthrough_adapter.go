@@ -689,6 +689,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// The same request context survives scheduler failover attempts. Clear any
 	// reverse mapping installed by the prior account before processing frames.
 	setCodexToolNameReverse(c, nil)
+	setNativeNamespaceNames(c, nil)
 	if s == nil {
 		return errors.New("service is nil")
 	}
@@ -768,6 +769,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		return fmt.Errorf("normalize first websocket response.create: %w", normalizeErr)
 	} else if compatibilityChanged {
 		firstClientMessage = normalized
+	}
+	// Only the client reader mutates session defaults. The writer reads an
+	// immutable snapshot of the accepted response.create, even if session.update
+	// arrives while a response is streaming.
+	var sessionNames nativeNamespaceNames
+	if account.IsOpenAI() {
+		setNativeNamespaceNames(c, nativeNamespacesForRequest(firstClientMessage, nil))
 	}
 	if account.IsOpenAIOAuthLike() {
 		aliasedBody, reverse, aliased, aliasErr := aliasOpenAIOAuthReservedToolNamesBody(firstClientMessage)
@@ -986,6 +994,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			return replaceOpenAIWSMessageModel(payload, upstreamModel, requestModel)
 		},
 		restoreToolNames: func(payload []byte) []byte {
+			payload = nativeNamespaceNamesFromContext(c).restore(payload, "")
 			return restoreCodexToolNamesFromContext(c, payload)
 		},
 		rewriteModelsETag: func(payload []byte) []byte {
@@ -1145,6 +1154,17 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			//     extractOpenAIServiceTierFromBody 返回 nil；这里有意
 			//     覆盖（Store(nil)），因为 OpenAI 上游对该帧实际不传
 			//     service_tier 时按 default 处理，billing 应如实反映。
+			if policyErr == nil && blocked == nil && account.IsOpenAI() {
+				switch eventType {
+				case "session.update":
+					if tools := parseRawJSONView(out).Get("session.tools"); tools.Exists() {
+						sessionNames = make(nativeNamespaceNames)
+						sessionNames.addTools(tools)
+					}
+				case "response.create":
+					setNativeNamespaceNames(c, nativeNamespacesForRequest(out, sessionNames))
+				}
+			}
 			if policyErr == nil && blocked == nil && isResponseCreate {
 				usageMeta.updateFromResponseCreate(out, model, requestModelForThisFrame)
 				_, actualModel := usageMeta.turnModels(requestModelForThisFrame)

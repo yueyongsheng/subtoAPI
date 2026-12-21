@@ -141,7 +141,7 @@ func hasOpenAIResponsesNamespaceToolDeclaration(body []byte) bool {
 	}
 	found := false
 	input.ForEach(func(_, item gjson.Result) bool {
-		if !strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "additional_tools") {
+		if !isResponsesNamespaceCarrier(item) {
 			return true
 		}
 		if hasNamespaceTool(item.Get("tools")) {
@@ -370,8 +370,15 @@ func openAIResponsesNamespaceNames(c *gin.Context) map[string]apicompat.Response
 }
 
 func restoreOpenAIResponsesNamespacePayload(c *gin.Context, payload []byte) ([]byte, error) {
+	return restoreOpenAIResponsesNamespaceEvent(c, payload, "")
+}
+
+func restoreOpenAIResponsesNamespaceEvent(c *gin.Context, payload []byte, eventType string) ([]byte, error) {
 	names := openAIResponsesNamespaceNames(c)
-	if len(names) == 0 || !json.Valid(payload) {
+	if len(names) == 0 {
+		return nativeNamespaceNamesFromContext(c).restore(payload, eventType), nil
+	}
+	if !json.Valid(payload) {
 		return payload, nil
 	}
 	restored, changed, err := apicompat.RestoreResponsesNamespaceCalls(payload, names)

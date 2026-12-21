@@ -662,6 +662,9 @@ readLoop:
 					message = corrected
 				}
 			}
+			if reqStream {
+				message = nativeNamespaceNamesFromContext(c).restore(message, eventType)
+			}
 			message = restoreCodexToolNamesFromContext(c, message)
 		}
 		if openAIWSMessageShouldParseUsage(eventType, message) {
@@ -812,6 +815,7 @@ readLoop:
 			finalResponse = s.replaceModelInResponseBody(finalResponse, mappedModel, originalModel)
 		}
 		finalResponse = s.correctToolCallsInResponseBody(finalResponse)
+		finalResponse = nativeNamespaceNamesFromContext(c).restore(finalResponse, "")
 		populateOpenAIUsageFromResponseJSON(finalResponse, usage)
 		if responseID == "" {
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
