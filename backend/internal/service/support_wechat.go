@@ -115,7 +115,7 @@ func supportQRType(data []byte) (string, error) {
 		if err != nil {
 			continue
 		}
-		result, err := qrcode.NewQRCodeReader().Decode(bitmap, map[gozxing.DecodeHintType]interface{}{gozxing.DecodeHintType_TRY_HARDER: true})
+		result, err := qrcode.NewQRCodeReader().Decode(bitmap, map[gozxing.DecodeHintType]any{gozxing.DecodeHintType_TRY_HARDER: true})
 		if err == nil && supportGroupInvite.MatchString(result.GetText()) {
 			return "image/" + format, nil
 		}
