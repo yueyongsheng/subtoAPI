@@ -125,7 +125,7 @@ func TestFire_UsesScheduledModeSnapshot(t *testing.T) {
 	r := newRunnerForTest(svc)
 	r.Start()
 	task := &scheduledMonitor{id: 20, name: "hybrid", mode: MonitorModeHybrid}
-	r.fire(context.Background(), task)
+	r.fire(context.Background(), task, false)
 
 	select {
 	case <-svc.runCalled:
@@ -146,16 +146,16 @@ func TestFire_GlobalModeV2StopsActiveAndHybridUntilV1Restored(t *testing.T) {
 	}}
 	r := newChannelMonitorRunner(svc, NewSettingService(settingsRepo, nil))
 
-	r.fire(context.Background(), &scheduledMonitor{id: 30, name: "active", mode: MonitorModeActive})
-	r.fire(context.Background(), &scheduledMonitor{id: 31, name: "hybrid", mode: MonitorModeHybrid})
+	r.fire(context.Background(), &scheduledMonitor{id: 30, name: "active", mode: MonitorModeActive}, false)
+	r.fire(context.Background(), &scheduledMonitor{id: 31, name: "hybrid", mode: MonitorModeHybrid}, false)
 	time.Sleep(50 * time.Millisecond)
 	if got := svc.runCount.Load(); got != 0 {
 		t.Fatalf("v2 must block active and hybrid probes, got %d executions", got)
 	}
 
 	settingsRepo.values[SettingKeyChannelMonitorMode] = ChannelMonitorModeV1
-	r.fire(context.Background(), &scheduledMonitor{id: 30, name: "active", mode: MonitorModeActive})
-	r.fire(context.Background(), &scheduledMonitor{id: 31, name: "hybrid", mode: MonitorModeHybrid})
+	r.fire(context.Background(), &scheduledMonitor{id: 30, name: "active", mode: MonitorModeActive}, false)
+	r.fire(context.Background(), &scheduledMonitor{id: 31, name: "hybrid", mode: MonitorModeHybrid}, false)
 	waitFor(t, time.Second, "v1 active and hybrid probes", func() bool {
 		return svc.runCount.Load() == 2 && svc.hybridCount.Load() == 1
 	})
