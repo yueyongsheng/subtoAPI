@@ -12,6 +12,11 @@ const localeLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessages 
   zh: () => import('./locales/zh')
 }
 
+const loginLoaders = {
+  en: () => import('./locales/en/login'),
+  zh: () => import('./locales/zh/login')
+}
+
 function isLocaleCode(value: string): value is LocaleCode {
   return value === 'en' || value === 'zh'
 }
@@ -53,9 +58,14 @@ export async function loadLocaleMessages(locale: LocaleCode): Promise<void> {
   loadedLocales.add(locale)
 }
 
-export async function initI18n(): Promise<void> {
+export async function initI18n(loginOnly = false): Promise<void> {
   const current = getLocale()
-  await loadLocaleMessages(current)
+  if (loginOnly && !loadedLocales.has(current)) {
+    const messages = await loginLoaders[current]()
+    i18n.global.setLocaleMessage(current, messages.default)
+  } else {
+    await loadLocaleMessages(current)
+  }
   document.documentElement.setAttribute('lang', current)
 }
 

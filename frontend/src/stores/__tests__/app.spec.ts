@@ -396,6 +396,23 @@ describe('useAppStore', () => {
       consoleError.mockRestore()
     })
 
+    it('reuses fresh login policies and refreshes them in a long-lived tab', async () => {
+      const store = useAppStore()
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+      try {
+        window.__APP_CONFIG__ = createPublicSettings({ turnstile_enabled: true })
+        store.initFromInjectedConfig()
+        expect((await store.fetchLoginSettings())?.turnstile_enabled).toBe(true)
+        expect(getPublicSettings).not.toHaveBeenCalled()
+        clock.mockReturnValue(62000)
+        vi.mocked(getPublicSettings).mockResolvedValue(createPublicSettings())
+        expect((await store.fetchLoginSettings())?.turnstile_enabled).toBe(false)
+        expect(getPublicSettings).toHaveBeenCalledTimes(1)
+      } finally {
+        clock.mockRestore()
+      }
+    })
+
     it('从 window.__APP_CONFIG__ 初始化', () => {
       const windowAny = window as any
       windowAny.__APP_CONFIG__ = {

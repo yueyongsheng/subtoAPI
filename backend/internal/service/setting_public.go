@@ -153,6 +153,19 @@ func (s *SettingService) GetFrontendURL(ctx context.Context) string {
 	return s.cfg.Server.FrontendURL
 }
 
+// Only substitute the exact bundled brand artwork. Admin settings retain the
+// full source, and custom logos keep their existing URL or data URI.
+func publicSiteLogo(value string) string {
+	const sourceSHA256 = "b4c519cfa8a1ead2a4edd337e6ac079808bf3cbc99953f029ff55a36ba66de0b"
+	if len(value) == 188466 && strings.HasPrefix(value, "data:image/png;base64,") {
+		sum := sha256.Sum256([]byte(value))
+		if hex.EncodeToString(sum[:]) == sourceSHA256 {
+			return "/assets/yuexiang-699904f1.webp"
+		}
+	}
+	return value
+}
+
 // GetPublicSettings 获取公开设置（无需登录）
 func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings, error) {
 	keys := []string{
@@ -325,7 +338,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AliyunCaptchaPrefix:                 settings[SettingKeyAliyunCaptchaPrefix],
 		AliyunCaptchaRegion:                 normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
 		SiteName:                            s.getStringOrDefault(settings, SettingKeySiteName, "Sub2API"),
-		SiteLogo:                            settings[SettingKeySiteLogo],
+		SiteLogo:                            publicSiteLogo(settings[SettingKeySiteLogo]),
 		SiteSubtitle:                        s.getStringOrDefault(settings, SettingKeySiteSubtitle, "Subscription to API Conversion Platform"),
 		APIBaseURL:                          settings[SettingKeyAPIBaseURL],
 		ContactInfo:                         settings[SettingKeyContactInfo],

@@ -6,9 +6,20 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Sub2API - AI API Gateway</title>
+    <style>
+      #boot-status { min-height: 90vh; display: grid; place-content: center; gap: 1rem; text-align: center; font: 15px system-ui, sans-serif; color: #64748b; }
+      #boot-status a { color: #2563eb; animation: boot-wait 8s step-end; }
+      @keyframes boot-wait { from { visibility: hidden; } to { visibility: visible; } }
+      @media (prefers-color-scheme: dark) { #boot-status { background: #111827; color: #cbd5e1; } #boot-status a { color: #93c5fd; } }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div id="boot-status" role="status">
+        <span>正在加载…</span>
+        <a href="">加载较慢？重新加载</a>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -10,6 +10,12 @@
           {{ t('auth.signInToAccount') }}
         </p>
       </div>
+      <div v-if="settingsFailed" role="alert" class="text-center text-sm">
+        {{ t('auth.settingsUnavailable') }}
+        <button type="button" class="text-primary-600 underline" @click="loadSettings(true)">
+          {{ t('auth.retrySettings') }}
+        </button>
+      </div>
       <!-- Login Form -->
       <form @submit.prevent="handleLogin" class="space-y-5">
         <!-- Email Input -->
@@ -238,7 +244,6 @@ import TurnstileWidget from '@/components/CaptchaChallenge.vue'
 import { useAuthStore, useAppStore } from '@/stores'
 import {
   buildOAuthLoginStartURL,
-  getPublicSettings,
   isTotp2FARequired,
   isWeChatWebOAuthEnabled,
   startOAuthLogin,
@@ -268,6 +273,7 @@ const passkeyLoading = ref<boolean>(false)
 const errorMessage = ref<string>('')
 const showPassword = ref<boolean>(false)
 const publicSettingsLoaded = ref<boolean>(false)
+const settingsFailed = ref(false)
 
 // Public settings
 const registrationEnabled = ref<boolean>(false)
@@ -380,8 +386,21 @@ onMounted(async () => {
     appStore.showWarning(message)
   }
 
+  await loadSettings()
+})
+
+async function loadSettings(retry = false) {
+  settingsFailed.value = false
   try {
-    const settings = await getPublicSettings()
+    const settings = await appStore.fetchLoginSettings(retry)
+    if (
+      !settings ||
+      typeof settings.turnstile_enabled !== 'boolean' ||
+      (settings.turnstile_enabled && !settings.turnstile_site_key)
+    ) {
+      settingsFailed.value = true
+      return
+    }
     registrationEnabled.value = settings.registration_enabled === true
     turnstileEnabled.value = settings.turnstile_enabled
     turnstileSiteKey.value = settings.turnstile_site_key || ''
@@ -404,14 +423,11 @@ onMounted(async () => {
     passwordResetEnabled.value = settings.password_reset_enabled
     passkeyEnabled.value = settings.passkey_enabled === true
     applyLoginAgreementSettings(settings)
-  } catch (error) {
-    console.error('Failed to load public settings:', error)
-    loginAgreementEnabled.value = false
-    agreementAccepted.value = true
-  } finally {
     publicSettingsLoaded.value = true
+  } catch {
+    settingsFailed.value = true
   }
-})
+}
 
 // ==================== Login Agreement ====================
 
@@ -561,6 +577,7 @@ function validateForm(): boolean {
 // ==================== Form Handlers ====================
 
 async function handleLogin(): Promise<void> {
+  if (!publicSettingsLoaded.value || isLoading.value || passkeyLoading.value) return
   // Clear previous error
   errorMessage.value = ''
 

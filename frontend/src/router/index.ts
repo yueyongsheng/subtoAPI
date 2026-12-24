@@ -17,6 +17,8 @@ import { resolveRouteDocumentTitle } from './title'
 /**
  * Route definitions with lazy loading
  */
+export const loadLoginView = () => import('@/views/auth/LoginView.vue')
+
 const routes: RouteRecordRaw[] = [
   // ==================== Setup Routes ====================
   {
@@ -42,7 +44,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/login',
     name: 'Login',
-    component: () => import('@/views/auth/LoginView.vue'),
+    component: loadLoginView,
     meta: {
       requiresAuth: false,
       title: 'Login',

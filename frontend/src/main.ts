@@ -1,8 +1,9 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
-import router from './router'
-import i18n, { initI18n } from './i18n'
+import router, { loadLoginView } from './router'
+import { loadTurnstile } from './utils/turnstile'
+import i18n, { getLocale, initI18n, loadLocaleMessages } from './i18n'
 import { useAppStore } from '@/stores/app'
 import { updateFavicon } from '@/utils/branding'
 import { isIOSDevice } from '@/utils/device'
@@ -67,7 +68,20 @@ async function bootstrap() {
   }
   updateFavicon(appStore.siteLogo)
 
-  await initI18n()
+  const login = /^\/login\/?$/.test(window.location.pathname)
+  if (login) {
+    // Start the page, translations and optional challenge independently.
+    // The router and widget own error reporting and retries.
+    void loadLoginView().catch(() => {})
+    const settings = appStore.cachedPublicSettings
+    if (settings?.turnstile_enabled && settings.turnstile_site_key) {
+      void loadTurnstile().catch(() => {})
+    }
+    router.beforeResolve(async to => {
+      if (to.name !== 'Login') await loadLocaleMessages(getLocale())
+    })
+  }
+  await initI18n(login)
 
   app.use(router)
   app.use(i18n)
@@ -77,4 +91,15 @@ async function bootstrap() {
   app.mount('#app')
 }
 
-bootstrap()
+bootstrap().catch(() => {
+  const status = document.getElementById('boot-status')
+  if (status) {
+    const text = status.querySelector('span')
+    const link = status.querySelector('a')
+    if (text) text.textContent = '页面加载失败，请检查网络后重试。'
+    if (link) {
+      link.textContent = '重新加载'
+      link.style.animation = 'none'
+    }
+  }
+})

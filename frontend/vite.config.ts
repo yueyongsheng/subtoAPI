@@ -135,6 +135,11 @@ export default defineConfig(({ mode }) => {
               return 'vendor-i18n'
             }
 
+            // The SDK injects remote checkout scripts as soon as its module executes.
+            if (id.includes('/@airwallex/components-sdk/')) {
+              return 'vendor-airwallex'
+            }
+
             // Stripe 仅在支付流程中按需加载，避免进入首页公共依赖。
             if (id.includes('/@stripe/stripe-js/')) {
               return 'vendor-stripe'

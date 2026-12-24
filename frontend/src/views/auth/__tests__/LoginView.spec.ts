@@ -55,6 +55,7 @@ vi.mock('@/stores', () => ({
     login2FA: vi.fn()
   }),
   useAppStore: () => ({
+    fetchLoginSettings: getPublicSettingsMock,
     showError: vi.fn(),
     showSuccess: vi.fn(),
     showWarning: vi.fn()
@@ -63,7 +64,6 @@ vi.mock('@/stores', () => ({
 
 vi.mock('@/api/auth', () => ({
   buildOAuthLoginStartURL: vi.fn(),
-  getPublicSettings: (...args: unknown[]) => getPublicSettingsMock(...args),
   isTotp2FARequired: vi.fn(() => false),
   isWeChatWebOAuthEnabled: vi.fn(() => false),
   startOAuthLogin: vi.fn()
@@ -114,5 +114,25 @@ describe('LoginView registration entry', () => {
     await flushPromises()
 
     expect(wrapper.text()).not.toContain('auth.signUp')
+  })
+
+  it('keeps sign-in disabled when settings fail and allows an explicit retry', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce(null)
+    const wrapper = mountLogin()
+    await flushPromises()
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(getPublicSettingsMock).toHaveBeenLastCalledWith(true)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('does not enable login with an incomplete challenge configuration', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, turnstile_enabled: true })
+    const wrapper = mountLogin()
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
   })
 })

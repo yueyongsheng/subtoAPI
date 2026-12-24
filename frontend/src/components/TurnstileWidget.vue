@@ -8,34 +8,22 @@
       {{ t('auth.captchaLoading') }}
     </div>
     <div ref="containerRef" class="turnstile-container"></div>
+    <button
+      v-if="retryVisible"
+      type="button"
+      data-testid="turnstile-retry"
+      class="mt-1 text-sm text-primary-600 underline dark:text-primary-400"
+      @click="initialize"
+    >
+      {{ t('auth.retryCaptcha') }}
+    </button>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-
-interface TurnstileRenderOptions {
-  sitekey: string
-  callback: (token: string) => void
-  'expired-callback'?: () => void
-  'error-callback'?: () => void
-  theme?: 'light' | 'dark' | 'auto'
-  size?: 'normal' | 'compact' | 'flexible'
-}
-
-interface TurnstileAPI {
-  render: (container: HTMLElement, options: TurnstileRenderOptions) => string
-  reset: (widgetId?: string) => void
-  remove: (widgetId?: string) => void
-}
-
-declare global {
-  interface Window {
-    turnstile?: TurnstileAPI
-    onTurnstileLoad?: () => void
-  }
-}
+import { loadTurnstile } from '@/utils/turnstile'
 
 const props = withDefaults(
   defineProps<{
@@ -59,122 +47,81 @@ const { t } = useI18n()
 const loading = ref(true)
 const containerRef = ref<HTMLElement | null>(null)
 const widgetId = ref<string | null>(null)
-const scriptLoaded = ref(false)
+const retryVisible = ref(false)
+let attempt = 0
+let retryTimer: ReturnType<typeof setTimeout> | undefined
 
-const loadScript = (): Promise<void> => {
-  return new Promise((resolve, reject) => {
-    if (window.turnstile) {
-      scriptLoaded.value = true
-      resolve()
-      return
-    }
-
-    // Check if script is already loading
-    const existingScript = document.querySelector('script[src*="turnstile"]')
-    if (existingScript) {
-      window.onTurnstileLoad = () => {
-        scriptLoaded.value = true
-        resolve()
-      }
-      return
-    }
-
-    const script = document.createElement('script')
-    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoad'
-    script.async = true
-    script.defer = true
-
-    window.onTurnstileLoad = () => {
-      scriptLoaded.value = true
-      resolve()
-    }
-
-    script.onerror = () => {
-      reject(new Error('Failed to load Turnstile script'))
-    }
-
-    document.head.appendChild(script)
-  })
-}
-
-const renderWidget = () => {
-  if (!window.turnstile || !containerRef.value || !props.siteKey) {
-    return
-  }
-
-  // Remove existing widget if any
-  if (widgetId.value) {
+function removeWidget() {
+  clearTimeout(retryTimer)
+  if (widgetId.value !== null) {
     try {
-      window.turnstile.remove(widgetId.value)
+      window.turnstile?.remove(widgetId.value)
     } catch {
-      // Ignore errors when removing
+      // The SDK may already have disposed the frame.
     }
     widgetId.value = null
   }
-
-  // Clear container
-  containerRef.value.innerHTML = ''
-
-  widgetId.value = window.turnstile.render(containerRef.value, {
-    sitekey: props.siteKey,
-    callback: (token: string) => {
-      emit('verify', token)
-    },
-    'expired-callback': () => {
-      emit('expire')
-    },
-    'error-callback': () => {
-      emit('error')
-    },
-    theme: props.theme,
-    size: props.size
-  })
 }
 
-const reset = () => {
-  if (window.turnstile && widgetId.value) {
-    window.turnstile.reset(widgetId.value)
-  }
-}
-
-// Expose reset method to parent
-defineExpose({ reset })
-
-onMounted(async () => {
-  if (!props.siteKey) {
-    return
-  }
-
-  try {
-    await loadScript()
-    renderWidget()
-  } catch (error) {
-    console.error('Failed to initialize Turnstile:', error)
-    emit('error')
-  } finally {
+async function initialize() {
+  const current = ++attempt
+  removeWidget()
+  retryVisible.value = false
+  loading.value = true
+  if (!props.siteKey) return
+  const failed = () => {
+    if (current !== attempt) return
     loading.value = false
+    retryVisible.value = true
+    emit('error')
   }
-})
+  try {
+    await loadTurnstile()
+    if (current !== attempt || !containerRef.value) return
+    if (!window.turnstile) return failed()
+    // A blocked iframe may never fire a callback. Offer recovery without
+    // interrupting an interactive challenge or counting it as verified.
+    retryTimer = setTimeout(() => { retryVisible.value = true }, 20000)
+    widgetId.value = window.turnstile.render(containerRef.value, {
+      sitekey: props.siteKey,
+      callback: token => {
+        if (current !== attempt) return
+        clearTimeout(retryTimer)
+        retryVisible.value = false
+        emit('verify', token)
+      },
+      'expired-callback': () => {
+        if (current !== attempt) return
+        retryVisible.value = true
+        emit('expire')
+      },
+      'error-callback': failed,
+      theme: props.theme,
+      size: props.size
+    })
+    loading.value = false
+  } catch {
+    failed()
+  }
+}
 
+function reset() {
+  if (window.turnstile && widgetId.value !== null && !retryVisible.value) {
+    window.turnstile.reset(widgetId.value)
+    clearTimeout(retryTimer)
+    retryTimer = setTimeout(() => { retryVisible.value = true }, 20000)
+  } else {
+    void initialize()
+  }
+}
+
+defineExpose({ reset })
+onMounted(initialize)
+watch(() => props.siteKey, initialize, { flush: 'post' })
 onUnmounted(() => {
-  if (window.turnstile && widgetId.value) {
-    try {
-      window.turnstile.remove(widgetId.value)
-    } catch {
-      // Ignore errors when removing
-    }
-  }
+  attempt++
+  removeWidget()
 })
-
-// Re-render when siteKey changes
-watch(
-  () => props.siteKey,
-  (newKey) => {
-    if (newKey && scriptLoaded.value) {
-      renderWidget()
-    }
-  }
-)
 </script>
 
 <style scoped>

@@ -33,6 +33,7 @@ export const useAppStore = defineStore('app', () => {
   const apiBaseUrl = ref<string>('')
   const docUrl = ref<string>('')
   const cachedPublicSettings = ref<PublicSettings | null>(null)
+  let publicSettingsUpdatedAt = 0
   let publicSettingsRequest: Promise<PublicSettings | null> | null = null
 
   // Version cache state
@@ -293,6 +294,7 @@ export const useAppStore = defineStore('app', () => {
     if (typeof window !== 'undefined') {
       window.__APP_CONFIG__ = { ...config }
     }
+    publicSettingsUpdatedAt = Date.now()
     cachedPublicSettings.value = config
     siteName.value = config.site_name || 'Sub2API'
     siteLogo.value = config.site_logo || ''
@@ -418,6 +420,7 @@ export const useAppStore = defineStore('app', () => {
    * Clear public settings cache
    */
   function clearPublicSettingsCache(): void {
+    publicSettingsUpdatedAt = 0
     publicSettingsLoaded.value = false
     cachedPublicSettings.value = null
   }
@@ -491,6 +494,11 @@ export const useAppStore = defineStore('app', () => {
 
     // Public settings actions
     fetchPublicSettings,
+    // Reuse fresh bootstrap data, but recheck policies when returning from a long-lived tab.
+    fetchLoginSettings: (retry = false) => {
+      const stale = Date.now() - publicSettingsUpdatedAt > 60_000
+      return fetchPublicSettings(retry || !cachedPublicSettings.value || stale)
+    },
     clearPublicSettingsCache,
     initFromInjectedConfig
   }

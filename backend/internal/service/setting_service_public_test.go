@@ -4,9 +4,13 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -378,5 +382,28 @@ func TestSettingService_GetPublicSettings_MCPEnabledFollowsExplicitPublicURL(t *
 		encoded, err := json.Marshal(payload)
 		require.NoError(t, err)
 		require.Contains(t, string(encoded), fmt.Sprintf(`"mcp_enabled":%t`, tc.want))
+	}
+}
+
+func TestPublicSettingsBrandAsset(t *testing.T) {
+	original, err := os.ReadFile("../../../deploy/branding/yuexiang-api-logo.png")
+	require.NoError(t, err)
+	data := "data:image/png;base64," + base64.StdEncoding.EncodeToString(original)
+	repo := &settingPublicRepoStub{values: map[string]string{SettingKeySiteLogo: data}}
+	svc := NewSettingService(repo, &config.Config{})
+	public, err := svc.GetPublicSettings(context.Background())
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(public.SiteLogo, "/assets/yuexiang-"))
+	webp, err := os.ReadFile("../../../frontend/public" + public.SiteLogo)
+	require.NoError(t, err)
+	require.Less(t, len(webp), 20*1024)
+	hash := sha256.Sum256(webp)
+	require.Equal(t, fmt.Sprintf("/assets/yuexiang-%x.webp", hash[:4]), public.SiteLogo)
+	injected, err := svc.GetPublicSettingsForInjection(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, public.SiteLogo, injected.(*PublicSettingsInjectionPayload).SiteLogo)
+	require.Equal(t, data, repo.values[SettingKeySiteLogo])
+	for _, custom := range []string{"", "/custom.png", "https://example.org/brand.svg", data[:len(data)-1] + "!"} {
+		require.Equal(t, custom, publicSiteLogo(custom))
 	}
 }

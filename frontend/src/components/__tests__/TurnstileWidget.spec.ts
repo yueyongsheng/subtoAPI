@@ -73,4 +73,52 @@ describe('TurnstileWidget', () => {
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
     expect(document.querySelector(scriptSelector)).toBeNull()
   })
+
+  it('times out a stalled script and retries with one fresh request', async () => {
+    vi.useFakeTimers()
+    try {
+      wrapper = mount(TurnstileWidget, { props: { siteKey: 'site-key' } })
+      const first = document.querySelector(scriptSelector)
+      await vi.advanceTimersByTimeAsync(15001)
+      expect(wrapper.emitted('error')).toHaveLength(1)
+      expect(first?.isConnected).toBe(false)
+      await wrapper.get('button').trigger('click')
+      expect(document.querySelectorAll(scriptSelector)).toHaveLength(1)
+      const render = installSDK()
+      window.onTurnstileLoad?.()
+      await flushPromises()
+      expect(render).toHaveBeenCalledOnce()
+      expect(wrapper.find('button').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shares a preload and ignores callbacks after retry or unmount', async () => {
+    const { loadTurnstile } = await import('@/utils/turnstile')
+    const preload = loadTurnstile()
+    const onVerify = vi.fn()
+    wrapper = mount(TurnstileWidget, { props: { siteKey: 'site-key', onVerify } })
+    expect(document.querySelectorAll(scriptSelector)).toHaveLength(1)
+    const render = installSDK()
+    window.onTurnstileLoad?.()
+    await preload
+    await flushPromises()
+    const stale = render.mock.calls[0]![1]
+    stale['error-callback']?.()
+    await wrapper.vm.$nextTick()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(window.turnstile?.remove).toHaveBeenCalledOnce()
+    stale.callback('old')
+    expect(wrapper.emitted('verify')).toBeUndefined()
+    const active = render.mock.calls[1]![1]
+    active.callback('new')
+    expect(wrapper.emitted('verify')).toEqual([['new']])
+    wrapper.unmount()
+    active.callback('late')
+    expect(onVerify).toHaveBeenCalledTimes(1)
+    expect(onVerify).toHaveBeenCalledWith('new')
+    wrapper = undefined
+  })
 })
