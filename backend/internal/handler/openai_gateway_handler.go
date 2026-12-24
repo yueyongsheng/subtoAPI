@@ -19,6 +19,7 @@ import (
 	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/conversation"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
@@ -41,6 +42,7 @@ const opsDedicatedErrorRecordedKey = "ops_dedicated_error_recorded"
 
 // OpenAIGatewayHandler handles OpenAI API gateway requests
 type OpenAIGatewayHandler struct {
+	history                    *conversation.Service
 	compositeResolver          *service.CompositeRouteResolver
 	gatewayService             *service.OpenAIGatewayService
 	billingCacheService        *service.BillingCacheService
@@ -1044,6 +1046,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		}
 		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, attemptChannelBody, account, &passthroughFailoverState)
 		var videoSlotErr error
+		var queueHistory func(string)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -1064,6 +1067,17 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				}
 				defer workingLease.ReleaseAll()
 				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
+			}
+			if reqStream && !legacyCompact && !nativeV2 && !videoRead {
+				historyTap := h.beginHistory(c, subject.UserID, apiKey.ID, sessionHashBody, requestStart)
+				if historyTap != nil {
+					original := c.Writer
+					defer func() {
+						c.Writer = original
+						queueHistory = historyTap.Finish()
+					}()
+					c.Writer = &historyWriter{ResponseWriter: original, tap: historyTap}
+				}
 			}
 			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
 		}()
@@ -1111,7 +1125,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			channelUsageFields := clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, res.UpstreamModel)
 			h.submitOpenAIUsageRecordTask(c.Request.Context(), res, func(ctx context.Context) {
+				var billedID string
+				var correlation *string
+				if queueHistory != nil && !cyberBlocked {
+					correlation = &billedID
+				}
 				if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
+					ResolvedRequestID:  correlation,
 					Result:             res,
 					APIKey:             apiKey,
 					User:               apiKey.User,
@@ -1138,6 +1158,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						zap.String("model", reqModel),
 						zap.Int64("account_id", account.ID),
 					).Error("openai.record_usage_failed", zap.Error(err))
+				} else if correlation != nil {
+					queueHistory(billedID)
 				}
 			})
 		}

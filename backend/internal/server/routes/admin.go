@@ -41,6 +41,10 @@ func RegisterAdminRoutes(
 
 		// 用户管理
 		registerUserManagementRoutes(admin, h)
+		if h.History != nil {
+			admin.GET("/history/:id", h.History.AdminSettings)
+			admin.PUT("/history/:id", h.History.AdminSave)
+		}
 
 		// 分组管理
 		registerGroupRoutes(admin, h)

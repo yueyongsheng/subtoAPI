@@ -18,6 +18,9 @@
                 @change="onDateRangeChange"
               />
             </div>
+            <RouterLink v-if="authStore.user?.conversation_history" class="btn btn-secondary gap-2" :to="{path: '/history',query: {key: filters.api_key_id || undefined}}">
+              <Icon name="chatBubble" size="sm" />{{ t('history.title') }}
+            </RouterLink>
             <div class="ml-auto flex items-center gap-2">
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.granularity') }}:</span>
               <div class="w-28">
@@ -226,6 +229,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
@@ -262,6 +267,8 @@ import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const authStore = useAuthStore()
+const route = useRoute()
 
 type DistributionMetric = 'tokens' | 'actual_cost'
 type EndpointSource = 'inbound' | 'upstream' | 'path'
@@ -933,6 +940,16 @@ const switchToErrors = () => {
 }
 
 onMounted(() => {
+  const selected = Number(route?.query?.historyKey)
+  if (authStore.user?.conversation_history && Number.isSafeInteger(selected) && selected > 0) {
+    filters.value.api_key_id = selected
+    const { from, to } = route.query
+    if (typeof from === 'string' && typeof to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(from) && /^\d{4}-\d{2}-\d{2}$/.test(to) && from <= to) {
+      startDate.value = from
+      endDate.value = to
+      granularity.value = getGranularityForRange(from, to)
+    }
+  }
   loadSavedColumns()
   loadSavedErrColumns()
   document.addEventListener('click', handleColumnClickOutside)

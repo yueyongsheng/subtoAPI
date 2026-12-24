@@ -1,0 +1,429 @@
+package conversation
+
+import (
+	"context"
+	"crypto/cipher"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const mib = 1 << 20
+const queueLimit = 32 * mib
+const noticeVersion = "history-v1"
+
+// Pace this pilot even when the bucket is unusually fast. The minimum gaps
+// apply only to background work and history reads, never to a gateway worker.
+const writeGap = 200 * time.Millisecond
+const queryGap = 500 * time.Millisecond
+
+func waitUntil(ctx context.Context, next time.Time) error {
+	if delay := time.Until(next); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return ctx.Err()
+}
+
+var (
+	ErrDenied      = errors.New("history not available for this account or key")
+	ErrInvalid     = errors.New("invalid history options")
+	ErrNarrow      = errors.New("narrow history search")
+	errUnavailable = errors.New("history temporarily unavailable")
+	errQuota       = errors.New("history quota reached")
+)
+
+type grant struct {
+	owner, key, generation, scope int64
+	days                          int
+}
+type snapshot struct {
+	grants  map[int64]grant
+	members map[int64]bool
+	at      time.Time
+	disk    float64
+	blocked string
+}
+type issue struct {
+	scope int64
+	at    time.Time
+}
+type Service struct {
+	recent            sync.Map // key ID -> issue; no user text, errors or object names
+	db                *sql.DB
+	closeDB           func() error
+	bucket            bucket
+	cipher            cipher.AEAD
+	matchKey          []byte
+	configError       bool
+	disk              func() (float64, error)
+	policy            atomic.Pointer[snapshot]
+	refreshMu         sync.Mutex
+	guard             diskGuard // guarded by refreshMu
+	queue             chan candidate
+	slots, readers    chan struct{}
+	aggregating       chan struct{}
+	nextQuery         time.Time // guarded by aggregating
+	queued, parsing   atomic.Int64
+	dropped, failures atomic.Int64
+	lastFailure       atomic.Int64
+	stop              context.CancelFunc
+	workers           sync.WaitGroup
+}
+
+func (s *Service) init(b bucket, key []byte, disk func() (float64, error)) {
+	s.bucket = b
+	s.setKey(key)
+	s.disk = disk
+	s.queue = make(chan candidate, 512)
+	s.slots = make(chan struct{}, 32)
+	s.readers = make(chan struct{}, 3)
+	s.aggregating = make(chan struct{}, 1)
+}
+func (s *Service) start() {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stop = cancel
+	s.workers.Go(func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			s.refresh()
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	})
+	s.workers.Go(func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			op, done := context.WithTimeout(ctx, 45*time.Second)
+			err := s.sweep(op)
+			done()
+			if err != nil && ctx.Err() == nil {
+				s.failed("cleanup")
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	})
+	// A single FIFO preserves tool chains within the pilot. Remote latency never holds a billing worker.
+	s.workers.Go(func() {
+		var next time.Time
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case a := <-s.queue:
+				// Drain revoked work immediately. Recheck again in store after pacing.
+				if p := s.policy.Load(); p == nil || p.blocked != "" || p.grants[a.grant.key] != a.grant || time.Since(p.at) > time.Minute {
+					s.queued.Add(-a.weight())
+					s.dropped.Add(1)
+					continue
+				}
+				if waitUntil(ctx, next) != nil {
+					s.queued.Add(-a.weight())
+					return
+				}
+				next = time.Now().Add(writeGap)
+				s.process(ctx, a)
+			}
+		}
+	})
+}
+func (s *Service) Close() {
+	if s == nil {
+		return
+	}
+	if s.stop != nil {
+		s.stop()
+		s.workers.Wait()
+	}
+	if s.closeDB != nil {
+		_ = s.closeDB()
+	}
+}
+func (s *Service) failed(stage string) {
+	s.failures.Add(1)
+	now := time.Now().Unix()
+	prev := s.lastFailure.Load()
+	if now-prev > 60 && s.lastFailure.CompareAndSwap(prev, now) {
+		slog.Warn("conversation history operation failed", "stage", stage)
+	}
+}
+func (s *Service) markIssue(g grant) {
+	if g.key > 0 {
+		s.recent.Store(g.key, issue{g.scope, time.Now()})
+	}
+}
+func (s *Service) refresh() {
+	if s == nil || s.bucket == nil {
+		return
+	}
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	s.recent.Range(func(id, value any) bool {
+		if time.Since(value.(issue).at) > time.Hour {
+			s.recent.CompareAndDelete(id, value)
+		}
+		return true
+	})
+	state := &snapshot{grants: make(map[int64]grant), members: make(map[int64]bool), at: time.Now()}
+	defer func() { s.policy.Store(state) }()
+	state.disk, state.blocked = s.guard.sample(s.disk())
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	rows, err := s.db.QueryContext(ctx, `SELECT k.user_id,k.api_key_id,k.generation,k.scope,k.retention_days,k.recording,COALESCE(k.viewer_id,0)
+ FROM conversation_keys k JOIN conversation_accounts a ON a.user_id=k.user_id JOIN api_keys p ON p.id=k.api_key_id AND p.user_id=k.user_id
+ JOIN users u ON u.id=k.user_id WHERE a.enabled AND k.allowed AND p.deleted_at IS NULL AND u.deleted_at IS NULL AND u.status='active'`)
+	if err != nil {
+		state.blocked = "metadata"
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var g grant
+		var recording bool
+		var viewer int64
+		if err = rows.Scan(&g.owner, &g.key, &g.generation, &g.scope, &g.days, &recording, &viewer); err != nil {
+			state.blocked = "metadata"
+			return
+		}
+		state.members[g.owner] = true
+		if viewer > 0 {
+			state.members[viewer] = true
+		}
+		if recording && state.blocked == "" {
+			state.grants[g.key] = g
+		}
+	}
+	if rows.Err() != nil {
+		state.blocked = "metadata"
+	}
+}
+func (s *Service) Member(user int64) bool {
+	if s == nil {
+		return false
+	}
+	p := s.policy.Load()
+	return p != nil && p.members[user] && time.Since(p.at) < time.Minute
+}
+func (s *Service) Begin(owner, key int64, session string, body []byte, started time.Time) *Tap {
+	if s == nil {
+		return nil
+	}
+	p := s.policy.Load()
+	if p == nil || p.blocked != "" || time.Since(p.at) > time.Minute {
+		return nil
+	}
+	g, ok := p.grants[key]
+	if !ok || g.owner != owner {
+		return nil
+	}
+	// Shed archival work before parsing a large prompt when storage is backed up.
+	if len(s.queue) == cap(s.queue) || s.queued.Load() >= queueLimit {
+		s.dropped.Add(1)
+		s.markIssue(g)
+		return nil
+	}
+	select {
+	case s.slots <- struct{}{}:
+	default:
+		s.dropped.Add(1)
+		s.markIssue(g)
+		return nil
+	}
+	// Bound aggregate raw input examined at once independently of queued text.
+	size := int64(len(body))
+	if s.parsing.Add(size) > queueLimit || len(body) > maxInput {
+		s.parsing.Add(-size)
+		s.dropped.Add(1)
+		s.markIssue(g)
+		<-s.slots
+		return nil
+	}
+	a, ok := s.input(g, session, body, started)
+	s.parsing.Add(-size)
+	if !ok {
+		<-s.slots
+		return nil
+	}
+	return &Tap{s: s, item: a}
+}
+func (a candidate) weight() int64 {
+	return int64(len(a.prompt) + len(a.answer) + len(a.request) + 1024)
+}
+func (s *Service) enqueue(a candidate) {
+	if s.queued.Add(a.weight()) <= queueLimit {
+		select {
+		case s.queue <- a:
+			return
+		default:
+		}
+	}
+	s.queued.Add(-a.weight())
+	s.dropped.Add(1)
+	s.markIssue(a.grant)
+}
+func (s *Service) process(ctx context.Context, a candidate) {
+	defer s.queued.Add(-a.weight())
+	defer func() {
+		if recover() != nil {
+			s.failed("worker")
+			s.markIssue(a.grant)
+		}
+	}()
+	op, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if err := s.store(op, a); err != nil {
+		if !errors.Is(err, ErrDenied) {
+			s.markIssue(a.grant)
+		}
+		if errors.Is(err, ErrDenied) || errors.Is(err, errQuota) {
+			s.dropped.Add(1)
+		} else {
+			s.failed("write")
+		}
+	}
+}
+
+type record struct {
+	Prompt string `json:"prompt"`
+	Answer string `json:"answer"`
+}
+type rowQuery interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// Check before sending data outside the host and again under an account-wide quota lock.
+func (s *Service) verify(ctx context.Context, q rowQuery, a candidate, bytes int64, locked bool) error {
+	g := a.grant
+	p := s.policy.Load()
+	if p == nil || p.blocked != "" || time.Since(p.at) > time.Minute || p.grants[g.key] != g {
+		return ErrDenied
+	}
+	if locked {
+		var id int64
+		if err := q.QueryRowContext(ctx, `SELECT user_id FROM conversation_accounts WHERE user_id=$1 FOR UPDATE`, g.owner).Scan(&id); err != nil {
+			return err
+		}
+	}
+	var total, key int64
+	query := `SELECT a.quota_mib::bigint*1048576,k.quota_mib::bigint*1048576
+ FROM conversation_accounts a JOIN conversation_keys k ON a.user_id=k.user_id JOIN api_keys p ON p.id=k.api_key_id AND p.user_id=k.user_id JOIN users u ON u.id=k.user_id
+ WHERE a.user_id=$1 AND a.enabled AND k.api_key_id=$2 AND k.generation=$3 AND k.scope=$4 AND k.allowed AND k.recording AND k.consent_at<=$5 AND k.consent_version=$6
+ AND p.deleted_at IS NULL AND p.status='active' AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS (SELECT 1 FROM conversation_requests WHERE api_key_id=$2 AND request_id=$7)
+ AND NOT EXISTS (SELECT 1 FROM conversation_deleted_messages WHERE api_key_id=$2 AND match_id=$8 AND expires_at>now())
+ AND (NOT $9 OR NOT EXISTS (SELECT 1 FROM conversation_turns WHERE api_key_id=$2 AND match_id=$8))`
+	if locked {
+		query += " FOR UPDATE OF k"
+	}
+	err := q.QueryRowContext(ctx, query,
+		g.owner, g.key, g.generation, g.scope, a.started, noticeVersion, a.request, a.match, a.identified).Scan(&total, &key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrDenied
+	}
+	if err != nil {
+		return err
+	}
+	var used, keyUsed int64
+	err = q.QueryRowContext(ctx, `SELECT COALESCE(SUM(used_bytes),0),COALESCE(SUM(used_bytes) FILTER(WHERE api_key_id=$2),0)
+ FROM conversation_keys WHERE user_id=$1`, g.owner, g.key).Scan(&used, &keyUsed)
+	if err != nil {
+		return err
+	}
+	if used+bytes > total || keyUsed+bytes > key {
+		return errQuota
+	}
+	return nil
+}
+func (s *Service) store(ctx context.Context, a candidate) error {
+	g := a.grant
+	var payload []byte
+	var err error
+	var title []byte
+	if a.prompt != "" || a.answer != "" {
+		value := record{clip(redact(a.prompt), maxText), clip(redact(a.answer), maxText)}
+		payload, err = json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		if !a.continuation {
+			title = s.seal(titleAAD(g.key, a.thread), []byte(shortTitle(value.Prompt)))
+		}
+	}
+	// Count encrypted payload plus a fixed metadata allowance per request. No cost writes.
+	size := int64(256 + len(a.request) + len(title))
+	if len(payload) > 0 {
+		size += int64(len(payload) + s.cipher.Overhead())
+	}
+	if err = s.verify(ctx, s.db, a, size, false); err != nil {
+		return err
+	}
+	var turnID int64
+	if a.continuation {
+		// Match only a single pending turn in this same session. Never match by time alone.
+		err = s.db.QueryRowContext(ctx, `SELECT CASE WHEN count(*)=1 THEN min(id) ELSE 0 END FROM conversation_turns t WHERE api_key_id=$1 AND thread_id=$2 AND scope=$3 AND status='pending' AND expires_at>now()
+ AND (CASE WHEN $4<>'' THEN EXISTS (SELECT 1 FROM conversation_requests r WHERE r.turn_id=t.id AND r.response_ref=$4) ELSE t.match_id=$5 AND $5<>'' END)`, g.key, a.thread, g.scope, a.previous, a.match).Scan(&turnID)
+		if err != nil {
+			return err
+		}
+		if turnID == 0 {
+			return ErrDenied
+		}
+	}
+	var obj string
+	var leasedAt time.Time
+	if len(payload) > 0 {
+		obj, leasedAt, err = s.upload(ctx, g, payload)
+		if err != nil {
+			return err
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = s.verify(ctx, tx, a, size, true); err != nil {
+		return err
+	}
+	if !a.continuation {
+		if obj == "" {
+			return ErrDenied
+		}
+		err = tx.QueryRowContext(ctx, `INSERT INTO conversation_turns(api_key_id,scope,thread_id,match_id,prompt_object,title,status,ungrouped,size_bytes,created_at,expires_at,custom_title)
+  VALUES($1,$2,$3::varchar,$4,$5,$6,$7,$8,$9,$10::timestamptz,$11::timestamptz,
+ (SELECT custom_title FROM conversation_turns WHERE api_key_id=$1 AND thread_id=$3 AND expires_at>now() AND custom_title IS NOT NULL ORDER BY id DESC LIMIT 1)) RETURNING id`, g.key, g.scope, a.thread, a.match, obj, title, a.status, a.ungrouped, size, leasedAt, leasedAt.Add(time.Duration(g.days)*24*time.Hour)).Scan(&turnID)
+	} else {
+		err = tx.QueryRowContext(ctx, `UPDATE conversation_turns SET reply_object=NULLIF($1,''),status=$2,size_bytes=size_bytes+$3 WHERE id=$4 AND status='pending' AND expires_at>now() RETURNING id`, obj, a.status, size, turnID).Scan(&turnID)
+	}
+	if err != nil {
+		return err
+	}
+	if obj != "" {
+		var linked int64
+		if err = tx.QueryRowContext(ctx, `UPDATE conversation_objects SET turn_id=$2,purge_after=now() WHERE object_name=$1 AND turn_id IS NULL RETURNING turn_id`, obj, turnID).Scan(&linked); err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_requests(api_key_id,request_id,turn_id,response_ref) VALUES($1,$2,$3,NULLIF($4,''))`, g.key, a.request, turnID, a.response)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

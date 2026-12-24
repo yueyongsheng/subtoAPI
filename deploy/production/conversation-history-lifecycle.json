@@ -1,0 +1,56 @@
+{
+  "rules": [
+    {
+      "id": "Default Multipart Abort Rule",
+      "enabled": true,
+      "conditions": {
+        "prefix": ""
+      },
+      "abortMultipartUploadsTransition": {
+        "condition": {
+          "type": "Age",
+          "maxAge": 604800
+        }
+      }
+    },
+    {
+      "id": "history-expire-7d",
+      "enabled": true,
+      "conditions": {
+        "prefix": "history/v1/7d/"
+      },
+      "deleteObjectsTransition": {
+        "condition": {
+          "type": "Age",
+          "maxAge": 604800
+        }
+      }
+    },
+    {
+      "id": "history-expire-15d",
+      "enabled": true,
+      "conditions": {
+        "prefix": "history/v1/15d/"
+      },
+      "deleteObjectsTransition": {
+        "condition": {
+          "type": "Age",
+          "maxAge": 1296000
+        }
+      }
+    },
+    {
+      "id": "history-expire-30d",
+      "enabled": true,
+      "conditions": {
+        "prefix": "history/v1/30d/"
+      },
+      "deleteObjectsTransition": {
+        "condition": {
+          "type": "Age",
+          "maxAge": 2592000
+        }
+      }
+    }
+  ]
+}

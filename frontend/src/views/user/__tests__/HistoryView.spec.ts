@@ -1,0 +1,145 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
+import HistoryView from '../HistoryView.vue'
+import history from '@/i18n/locales/zh/history'
+import type { HistoryFilter, HistoryPage } from '@/api/history'
+const api = vi.hoisted(() => ({
+  settings: vi.fn(),
+  search: vi.fn(),
+  toggle: vi.fn(),
+  rename: vi.fn(),
+  remove: vi.fn()
+}))
+vi.mock('@/api/history', () => ({ historyApi: api }))
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({ user: { id: 1, conversation_history: true } })
+}))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: vi.fn() }) }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ query: { key: '11' } }) }))
+const keys = [11, 12].map((id) => ({
+  id,
+  name: 'Test ' + id,
+  owner: true,
+  viewer_id: 0,
+  recording: false,
+  quota_mib: 512,
+  used_bytes: 0,
+  retention_days: 7,
+  generation: 3
+}))
+const policy = { keys, guard: '', quota_mib: 2048, warn_percent: 70, used_bytes: 0 }
+function page(key: number, detail: boolean): HistoryPage {
+  const now = new Date().toISOString()
+  return {
+    items: [
+      {
+        title: 'Topic ' + key,
+        thread: 'a'.repeat(64),
+        id: key,
+        at: now,
+        expires: new Date(Date.now() + 600000).toISOString(),
+        model: 'fixture',
+        status: 'complete',
+        ungrouped: false,
+        cost: 0.02,
+        pending: 0,
+        turns: 1,
+        requests: 2,
+        ...(detail ? { prompt: 'question ' + key, answer: '<strong>answer</strong>' } : {})
+      }
+    ],
+    total: 1,
+    turns: 1,
+    requests: 2,
+    cost: 0.02
+  }
+}
+function render() {
+  return mount(HistoryView, {
+    global: {
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { history } } })],
+      stubs: {
+        AppLayout: { template: '<main><slot/></main>' },
+        Icon: true,
+        RouterLink: true,
+        BaseDialog: { template: '<section><slot/><slot name="footer"/></section>' }
+      }
+    }
+  })
+}
+let view: ReturnType<typeof render>
+beforeEach(() => {
+  api.settings.mockResolvedValue(policy)
+  api.search.mockImplementation(async (f: HistoryFilter) => page(f.key_id, !!f.thread))
+})
+afterEach(() => {
+  view.unmount()
+  vi.resetAllMocks()
+})
+describe('Conversation history', () => {
+  it('requests one key and date, displays text safely, and requires consent', async () => {
+    view = render()
+    await flushPromises()
+    const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
+    expect(api.search.mock.calls[0][0]).toMatchObject({ key_id: 11, from: today, to: today, page: 1 })
+    expect(view.text()).toContain('question 11')
+    expect(view.text()).toContain('<strong>answer</strong>')
+    expect(view.find('article strong').exists()).toBe(false)
+    await view
+      .findAll('button')
+      .find((b) => b.text() === '记录设置')!
+      .trigger('click')
+    const confirm = view.get('button[form="history-confirm"]')
+    expect(confirm.attributes('disabled')).toBeDefined()
+    await view.get('input[type=checkbox]').setValue(true)
+    expect(confirm.attributes('disabled')).toBeUndefined()
+    api.toggle.mockResolvedValue(policy)
+    await view.get('#history-confirm').trigger('submit')
+    await flushPromises()
+    expect(api.toggle).toHaveBeenCalledWith(keys[0], true)
+  })
+  it('ignores late results from the previous key', async () => {
+    let finish!: (r: HistoryPage) => void
+    api.search
+      .mockImplementationOnce(() => page(11, false))
+      .mockImplementationOnce(
+        () =>
+          new Promise<HistoryPage>((resolve) => {
+            finish = resolve
+          })
+      )
+    view = render()
+    await flushPromises()
+    await view.get('#history-key').setValue('12')
+    await flushPromises()
+    finish(page(11, true))
+    await flushPromises()
+    expect(view.text()).toContain('question 12')
+    expect(view.text()).not.toContain('question 11')
+  })
+  it('keeps viewer read-only, including during disk protection', async () => {
+    api.settings.mockResolvedValue({
+      ...policy,
+      guard: 'disk',
+      keys: [{ ...keys[0], owner: false, recording: true }]
+    })
+    view = render()
+    await flushPromises()
+    expect(view.text()).toContain('80%')
+    expect(view.text()).toContain('78% 以下')
+    expect(view.text()).toContain('不会补录')
+    expect(view.text()).not.toContain('70%')
+    expect(view.text()).toContain('只读')
+    expect(view.text()).toContain('question 11')
+    for (const label of ['记录设置', '重命名', '删除会话']) expect(view.text()).not.toContain(label)
+  })
+  it('clears a stale list if access is revoked during a read', async () => {
+    api.search.mockResolvedValueOnce(page(11, false)).mockRejectedValueOnce({ status: 403 })
+    view = render()
+    await flushPromises()
+    expect(view.text()).not.toContain('Topic 11')
+    expect(view.find('article').exists()).toBe(false)
+    expect(view.find('[role=alert]').exists()).toBe(true)
+  })
+})

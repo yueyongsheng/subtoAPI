@@ -10,6 +10,8 @@ import (
 )
 
 type User struct {
+	ConversationHistory bool `json:"conversation_history,omitempty"`
+
 	ID            int64      `json:"id"`
 	Email         string     `json:"email"`
 	Username      string     `json:"username"`

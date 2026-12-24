@@ -20,6 +20,8 @@ import (
 
 // OpenAIRecordUsageInput input for recording usage
 type OpenAIRecordUsageInput struct {
+	// ResolvedRequestID is output-only for optional correlation, never a billing override.
+	ResolvedRequestID  *string
 	Result             *OpenAIForwardResult
 	APIKey             *APIKey
 	User               *User
@@ -503,6 +505,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 		// Keep the image cache split in the existing usage_logs JSONB payload.
 		imageSizeBreakdown["image_cache_read_tokens"] = result.Usage.ImageCacheReadTokens
+	}
+	if input.ResolvedRequestID != nil {
+		*input.ResolvedRequestID = requestID
 	}
 	usageLog := &UsageLog{
 		UserID:                   user.ID,

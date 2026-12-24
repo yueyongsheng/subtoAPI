@@ -76,6 +76,9 @@ const messages: Record<string, string> = {
   'common.reset': 'Reset',
 }
 
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { conversation_history: false } }) }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
+
 vi.mock('@/api', () => ({
   usageAPI: {
     query,
@@ -154,6 +157,7 @@ function mountUsageView() {
   return mount(UsageView, {
     global: {
       stubs: {
+        RouterLink: true,
         AppLayout: simpleStub,
         Pagination: true,
         Select: true,

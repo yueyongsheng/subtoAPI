@@ -1,3 +1,4 @@
+import history from './history'
 import adminAccessKeys from './adminAccessKeys'
 import mcp from './mcp'
 import login from './login'
@@ -7,6 +8,7 @@ import admin from './admin'
 import misc from './misc'
 
 export default {
+  history,
   adminAccessKeys,
   mcp,
   ...login,

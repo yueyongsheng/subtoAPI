@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 
 import UserUsageView from '@/views/user/UsageView.vue'
@@ -119,6 +119,11 @@ vi.mock('@/api/admin/ops', () => ({
   listErrorLogs,
 }))
 
+const historyAccess = vi.hoisted(() => ({ enabled: false, query: {} as Record<string, string> }))
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({ user: { conversation_history: historyAccess.enabled } }),
+}))
+
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showError: vi.fn(),
@@ -139,7 +144,7 @@ vi.mock('vue-i18n', async () => {
 })
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {} }),
+  useRoute: () => ({ query: historyAccess.query }),
 }))
 
 const layoutStub = { template: '<div><slot /></div>' }
@@ -199,6 +204,7 @@ const adminMappedLog = {
 }
 
 const sharedPageStubs = {
+  RouterLink: RouterLinkStub,
   AppLayout: layoutStub,
   Pagination: true,
   Select: true,
@@ -219,6 +225,8 @@ function reasoningCellText(wrapper: ReturnType<typeof mount>): string {
 
 describe('usage reasoning effort page display', () => {
   beforeEach(() => {
+    historyAccess.enabled = false
+    historyAccess.query = {}
     localStorage.clear()
     userQuery.mockReset().mockResolvedValue({ items: [userMappedLog], total: 1, pages: 1 })
     userGetStats.mockReset().mockResolvedValue(emptyStats)
@@ -257,6 +265,27 @@ describe('usage reasoning effort page display', () => {
     expect(cell).not.toContain('XHigh')
     expect(cell).not.toContain('↳')
     expect(wrapper.text()).not.toContain('XHigh')
+  })
+
+  it('applies history filters and exposes the return link only for an enrolled account', async () => {
+    historyAccess.query = { historyKey: '1', from: '2026-08-24', to: '2026-08-25' }
+    const normal = mount(UserUsageView, { global: { stubs: sharedPageStubs } })
+    await flushPromises()
+    expect(normal.findComponent(RouterLinkStub).exists()).toBe(false)
+    expect(userQuery.mock.calls[0][0].api_key_id).toBeUndefined()
+    normal.unmount()
+
+    userQuery.mockClear()
+    historyAccess.enabled = true
+    const enrolled = mount(UserUsageView, { global: { stubs: sharedPageStubs } })
+    await flushPromises()
+    expect(enrolled.getComponent(RouterLinkStub).props('to')).toEqual({
+      path: '/history', query: { key: 1 },
+    })
+    expect(userQuery.mock.calls[0][0]).toMatchObject({
+      api_key_id: 1, start_date: '2026-08-24', end_date: '2026-08-25',
+    })
+    enrolled.unmount()
   })
 
   it('admin usage page shows requested and mapped effort after the column is enabled', async () => {

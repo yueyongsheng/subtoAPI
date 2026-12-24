@@ -64,6 +64,7 @@ export interface UserProfileSourceContext {
 }
 
 export interface User {
+  conversation_history?: boolean
   id: number
   username: string
   email: string

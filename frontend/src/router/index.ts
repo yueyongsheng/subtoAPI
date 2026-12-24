@@ -249,6 +249,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/history',
+    name: 'ConversationHistory',
+    component: () => import('@/views/user/HistoryView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Conversation history',
+      titleKey: 'history.title',
+      descriptionKey: 'history.description'
+    }
+  },
+  {
     path: '/usage',
     name: 'Usage',
     component: () => import('@/views/user/UsageView.vue'),
