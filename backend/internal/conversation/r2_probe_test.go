@@ -95,7 +95,7 @@ func checkR2RoundTrip(t *testing.T, b remoteBucket, key []byte, base string, cli
 	if err != nil {
 		t.Fatal("anonymous access check inconclusive")
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
 		t.Fatal("anonymous access did not return an explicit denial")
 	}

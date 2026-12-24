@@ -35,7 +35,7 @@ func isolated(t *testing.T) (*Service, *memoryStore) {
 	t.Setenv("PGOPTIONS", "-c search_path="+schema)
 	db, err := sql.Open("postgres", "")
 	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err = db.Exec("CREATE SCHEMA " + schema)
 	require.NoError(t, err)
 	t.Cleanup(func() { _, err := db.Exec("DROP SCHEMA " + schema + " CASCADE"); require.NoError(t, err) })

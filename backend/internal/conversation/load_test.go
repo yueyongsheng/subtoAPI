@@ -53,7 +53,7 @@ func historyLoadFixture(t *testing.T) (*Service, *sql.DB, Filter) {
 	require.NoError(t, err)
 	tx, err := db.Begin()
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	copyStmt, err := tx.Prepare(pq.CopyIn("fixture_threads", "n", "thread_id", "title"))
 	require.NoError(t, err)
 	for i := range threads {
@@ -102,7 +102,7 @@ func TestHistoryLoad(t *testing.T) {
 		t.Log(line)
 	}
 	require.NoError(t, rows.Err())
-	rows.Close()
+	require.NoError(t, rows.Close())
 	f.From = to.AddDate(0, 0, -30).In(beijing).Format(time.DateOnly)
 	require.NoError(t, waitUntil(ctx, s.nextQuery))
 	now := time.Now()
@@ -184,11 +184,11 @@ func compareGatewayLoad(t *testing.T, s *Service, main *sql.DB, f Filter) {
 					first := time.Since(start)
 					network := time.Since(sent)
 					if err != nil {
-						resp.Body.Close()
+						_ = resp.Body.Close()
 						return err
 					}
 					rest, err := io.ReadAll(resp.Body)
-					resp.Body.Close()
+					_ = resp.Body.Close()
 					if err != nil {
 						return err
 					}

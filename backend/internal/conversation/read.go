@@ -164,7 +164,7 @@ func (s *Service) scanMatches(ctx context.Context, query string, args []any, sca
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		if err := scan(rows); err != nil {
 			return err
@@ -353,7 +353,7 @@ func (s *Service) Change(ctx context.Context, user, key int64, thread string, ti
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	var id int64
 	if err = tx.QueryRowContext(ctx, `SELECT user_id FROM conversation_accounts WHERE user_id=$1 AND enabled FOR UPDATE`, user).Scan(&id); err != nil {
 		return ErrDenied

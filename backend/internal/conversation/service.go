@@ -177,7 +177,7 @@ func (s *Service) refresh() {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	s.recent.Range(func(id, value any) bool {
-		if time.Since(value.(issue).at) > time.Hour {
+		if problem, ok := value.(issue); ok && time.Since(problem.at) > time.Hour {
 			s.recent.CompareAndDelete(id, value)
 		}
 		return true
@@ -194,7 +194,7 @@ func (s *Service) refresh() {
 		state.blocked = "metadata"
 		return
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var g grant
 		var recording bool
@@ -398,7 +398,7 @@ func (s *Service) store(ctx context.Context, a candidate) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = s.verify(ctx, tx, a, size, true); err != nil {
 		return err
 	}

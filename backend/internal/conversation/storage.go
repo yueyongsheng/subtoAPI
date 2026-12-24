@@ -48,7 +48,7 @@ func (b remoteBucket) get(ctx context.Context, n string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer o.Body.Close()
+	defer func() { _ = o.Body.Close() }()
 	return io.ReadAll(io.LimitReader(o.Body, maxObject+1))
 }
 func (b remoteBucket) remove(ctx context.Context, n string) error {
@@ -154,7 +154,7 @@ func (s *Service) setKey(key []byte) {
 		panic(err)
 	}
 	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte("conversation matching v1"))
+	_, _ = mac.Write([]byte("conversation matching v1"))
 	s.matchKey = mac.Sum(nil)
 }
 func (s *Service) digest(parts ...any) string {
@@ -162,7 +162,7 @@ func (s *Service) digest(parts ...any) string {
 	for _, v := range parts {
 		p := fmt.Sprint(v)
 		fmt.Fprintf(m, "%d:", len(p))
-		m.Write([]byte(p))
+		_, _ = m.Write([]byte(p))
 	}
 	return hex.EncodeToString(m.Sum(nil))
 }
@@ -227,12 +227,14 @@ func (s *Service) sweep(ctx context.Context) error {
 	for rows.Next() {
 		var name string
 		if err = rows.Scan(&name); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return err
 		}
 		names = append(names, name)
 	}
-	rows.Close()
+	if err = rows.Close(); err != nil {
+		return err
+	}
 	if err = rows.Err(); err != nil {
 		return err
 	}

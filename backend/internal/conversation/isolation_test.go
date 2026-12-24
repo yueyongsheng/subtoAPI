@@ -93,7 +93,7 @@ func TestPostgresHistoryTimeouts(t *testing.T) {
 	var e *pq.Error
 	tx, err := gateway.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	_, err = tx.Exec("SELECT user_id FROM conversation_accounts WHERE user_id=1 FOR UPDATE")
 	require.NoError(t, err)
 	_, err = s.db.ExecContext(ctx, "SELECT user_id FROM conversation_accounts WHERE user_id=1 FOR UPDATE")

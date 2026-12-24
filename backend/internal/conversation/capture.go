@@ -59,12 +59,12 @@ func textOf(item gjson.Result, kind string) (string, bool) {
 			}
 			text := v.Get("text").Str
 			if b.Len() > 0 && b.Len() < maxText {
-				b.WriteByte('\n')
+				_ = b.WriteByte('\n')
 			}
 			if len(text) > maxText-b.Len() {
 				cut = true
 			}
-			b.WriteString(clip(text, maxText-b.Len()))
+			_, _ = b.WriteString(clip(text, maxText-b.Len()))
 			return !cut
 		})
 	}
@@ -247,11 +247,11 @@ func (t *Tap) event(ev gjson.Result) {
 		if len(d) > remain {
 			t.item.cut = true
 		}
-		t.delta.WriteString(clip(d, remain))
+		_, _ = t.delta.WriteString(clip(d, remain))
 	case "response.output_text.done":
 		if !t.commentary && t.delta.Len() == 0 {
 			text := ev.Get("text").Str
-			t.delta.WriteString(clip(text, maxText))
+			_, _ = t.delta.WriteString(clip(text, maxText))
 			t.item.cut = t.item.cut || len(text) > maxText
 		}
 	case "response.output_item.done":

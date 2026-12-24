@@ -60,7 +60,7 @@ func (s *Service) Policy(ctx context.Context, user int64, admin bool) (Policy, e
 	if err != nil {
 		return p, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var k Key
 		var scope int64
@@ -68,8 +68,8 @@ func (s *Service) Policy(ctx context.Context, user int64, admin bool) (Policy, e
 			return p, err
 		}
 		if value, ok := s.recent.Load(k.ID); ok {
-			problem := value.(issue)
-			if problem.scope == scope && time.Since(problem.at) < time.Hour {
+			problem, valid := value.(issue)
+			if valid && problem.scope == scope && time.Since(problem.at) < time.Hour {
 				k.Issue = "incomplete"
 			}
 		}
@@ -117,7 +117,7 @@ func (s *Service) Configure(ctx context.Context, p Policy) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if p.Revision == 0 {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO conversation_accounts(user_id,revision) SELECT id,0 FROM users WHERE id=$1 AND deleted_at IS NULL ON CONFLICT DO NOTHING`, p.User); err != nil {
 			return err
