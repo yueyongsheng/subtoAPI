@@ -34,6 +34,7 @@ vi.mock('@/stores', () => ({
     loginWithPasskey: (...args: unknown[]) => loginWithPasskeyMock(...args)
   }),
   useAppStore: () => ({
+    fetchLoginSettings: getPublicSettingsMock,
     showError: vi.fn(),
     showSuccess: vi.fn(),
     showWarning: vi.fn()
