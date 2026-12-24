@@ -159,6 +159,8 @@ func TestQueueGuardAndPrivateText(t *testing.T) {
 	require.EqualValues(t, cap(s.queue)*1024, s.queued.Load())
 	data := []byte("confidential")
 	v := s.seal("a", data)
+	require.Zero(t, s.cipher.NonceSize())
+	require.NotEqual(t, v, s.seal("a", data), "each seal must use a fresh random nonce")
 	require.NotContains(t, string(v), string(data))
 	_, err := s.open("b", v)
 	require.Error(t, err)

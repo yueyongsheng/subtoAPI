@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/xml"
 	"errors"
 	"io"
 	"net/http"
@@ -95,9 +96,47 @@ func checkR2RoundTrip(t *testing.T, b remoteBucket, key []byte, base string, cli
 	if err != nil {
 		t.Fatal("anonymous access check inconclusive")
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
+	defer func() { _ = resp.Body.Close() }()
+	if !anonymousDenied(resp.StatusCode, resp.Body) {
 		t.Fatal("anonymous access did not return an explicit denial")
+	}
+}
+
+// R2 also rejects unsigned S3 reads with a 400 for the absent Authorization
+// header. Never accept a generic client error, redirect, or non-XML response.
+func anonymousDenied(status int, body io.Reader) bool {
+	if status == http.StatusForbidden || status == http.StatusUnauthorized {
+		return true
+	}
+	if status != http.StatusBadRequest {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(body, 4097))
+	if err != nil || len(data) > 4096 {
+		return false
+	}
+	var response struct {
+		XMLName xml.Name `xml:"Error"`
+		Code    string   `xml:"Code"`
+		Message string   `xml:"Message"`
+	}
+	return xml.Unmarshal(data, &response) == nil && response.Code == "InvalidArgument" && response.Message == "Authorization"
+}
+
+func TestAnonymousDenied(t *testing.T) {
+	const denial = "<Error><Code>InvalidArgument</Code><Message>Authorization</Message></Error>"
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{401, "", true}, {403, "", true}, {400, denial, true}, {200, denial, false}, {302, denial, false}, {404, denial, false},
+		{400, "", false}, {400, "Authorization", false}, {400, strings.Replace(denial, "Authorization", "BucketName", 1), false},
+		{400, strings.Replace(denial, "InvalidArgument", "NoSuchKey", 1), false}, {400, strings.Repeat(" ", 4097) + denial, false},
+	} {
+		if anonymousDenied(tc.status, strings.NewReader(tc.body)) != tc.want {
+			t.Errorf("unexpected decision for status %d with %d bytes", tc.status, len(tc.body))
+		}
 	}
 }
 

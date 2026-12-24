@@ -173,7 +173,7 @@ func (s *Service) scanMatches(ctx context.Context, query string, args []any, sca
 	return rows.Err()
 }
 
-func (s *Service) matches(ctx context.Context, args []any, term string) ([]string, error) {
+func (s *Service) matches(ctx context.Context, key int64, args []any, term string) ([]string, error) {
 	type ref struct {
 		thread, prompt, reply string
 		title                 []byte
@@ -201,7 +201,7 @@ func (s *Service) matches(ctx context.Context, args []any, term string) ([]strin
 	group.SetLimit(4)
 	for i, r := range items {
 		group.Go(func() error {
-			title, err := s.open(titleAAD(args[0].(int64), r.thread), r.title)
+			title, err := s.open(titleAAD(key, r.thread), r.title)
 			if err != nil {
 				return err
 			}
@@ -257,7 +257,7 @@ func (s *Service) Search(ctx context.Context, user int64, f Filter) (Page, error
 	args := []any{f.Key, access.owner, scope, from, to, strings.TrimSpace(f.Model), f.Thread, nil}
 	term := strings.ToLower(strings.TrimSpace(f.Keyword))
 	if term != "" {
-		hits, err := s.matches(ctx, args, term)
+		hits, err := s.matches(ctx, f.Key, args, term)
 		if err != nil {
 			return page, err
 		}

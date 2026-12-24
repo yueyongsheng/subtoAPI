@@ -167,7 +167,8 @@ func (s *Service) digest(parts ...any) string {
 	return hex.EncodeToString(m.Sum(nil))
 }
 func (s *Service) seal(aad string, data []byte) []byte {
-	return s.cipher.Seal(nil, nil, data, []byte(aad))
+	// NewGCMWithRandomNonce generates and prepends the nonce. Its nonce argument must be empty.
+	return s.cipher.Seal(nil, nil, data, []byte(aad)) // #nosec G407 -- nonce supplied internally by crypto/cipher.
 }
 func (s *Service) open(aad string, data []byte) ([]byte, error) {
 	if len(data) > maxObject || len(data) < s.cipher.Overhead() {
