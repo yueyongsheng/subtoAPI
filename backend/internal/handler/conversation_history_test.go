@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -49,4 +50,47 @@ func TestHistoryWriterPreservesStream(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, prefix+string(data), rec.Body.String())
 	require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+}
+
+func TestHistoryAdministrationRequiresAdminJWT(t *testing.T) {
+	h := &HistoryHandler{history: conversation.New(nil)}
+	for _, tc := range []struct{ role, method string }{
+		{"user", "jwt"}, {"admin", "admin_api_key"}, {"admin", "mcp_oauth"}, {"admin", ""}, {"", "jwt"},
+	} {
+		for _, action := range []gin.HandlerFunc{h.AdminDelete, h.AdminThreads, h.AdminSave, h.AdminSettings} {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+			c.Set(string(middleware.ContextKeyUserRole), tc.role)
+			c.Set("auth_method", tc.method)
+			c.Request = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/history/1/keys/11/threads/example", nil)
+			action(c)
+			require.Equal(t, http.StatusForbidden, rec.Code)
+			require.Contains(t, rec.Header().Get("Cache-Control"), "no-store")
+		}
+	}
+}
+
+func TestHistoryDeletionRequiresExplicitAdminConfirmation(t *testing.T) {
+	h := &HistoryHandler{history: conversation.New(nil)}
+	for _, tc := range []struct {
+		method, body string
+		fn           gin.HandlerFunc
+	}{
+		{http.MethodDelete, `{"last_id":1,"turns":1}`, h.AdminDelete},
+		{http.MethodDelete, `{"last_id":1,"turns":1,"confirm":false}`, h.AdminDelete},
+		{http.MethodPut, `{"title":null}`, h.Rename},
+		{http.MethodPut, `{}`, h.Rename},
+		{http.MethodDelete, `{"title":"attempt"}`, h.Rename},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 9})
+		c.Set(string(middleware.ContextKeyUserRole), "admin")
+		c.Set("auth_method", "jwt")
+		c.Params = gin.Params{{Key: "id", Value: "1"}, {Key: "key", Value: "11"}, {Key: "thread", Value: strings.Repeat("a", 64)}}
+		c.Request = httptest.NewRequest(tc.method, "/", strings.NewReader(tc.body))
+		tc.fn(c)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	}
 }

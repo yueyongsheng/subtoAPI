@@ -8,8 +8,7 @@ const api = vi.hoisted(() => ({
   settings: vi.fn(),
   search: vi.fn(),
   toggle: vi.fn(),
-  rename: vi.fn(),
-  remove: vi.fn()
+  rename: vi.fn()
 }))
 vi.mock('@/api/history', () => ({ historyApi: api }))
 vi.mock('@/stores/auth', () => ({
@@ -78,26 +77,73 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 describe('Conversation history', () => {
-  it('requests one key and date, displays text safely, and requires consent', async () => {
+  it('requests one key and date, displays text safely, and offers one-click consent', async () => {
     view = render()
     await flushPromises()
     const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
-    expect(api.search.mock.calls[0][0]).toMatchObject({ key_id: 11, from: today, to: today, page: 1 })
+    expect(api.search.mock.calls[0][0]).toMatchObject({
+      key_id: 11,
+      from: today,
+      to: today,
+      page: 1
+    })
     expect(view.text()).toContain('question 11')
     expect(view.text()).toContain('<strong>answer</strong>')
     expect(view.find('article strong').exists()).toBe(false)
+    expect(api.toggle).not.toHaveBeenCalled()
+    expect(view.text()).toContain('保留 7 天')
+    expect(view.text()).toContain(history.consent)
+    expect(view.text()).not.toContain(history.remove)
+    expect(view.text()).toContain('aaaaaaaaaaaa')
+    expect(view.find('input[type=checkbox]').exists()).toBe(false)
+    api.toggle.mockResolvedValue(policy)
     await view
       .findAll('button')
-      .find((b) => b.text() === '记录设置')!
+      .find((b) => b.text() === history.acceptStart)!
       .trigger('click')
-    const confirm = view.get('button[form="history-confirm"]')
-    expect(confirm.attributes('disabled')).toBeDefined()
-    await view.get('input[type=checkbox]').setValue(true)
-    expect(confirm.attributes('disabled')).toBeUndefined()
-    api.toggle.mockResolvedValue(policy)
-    await view.get('#history-confirm').trigger('submit')
     await flushPromises()
     expect(api.toggle).toHaveBeenCalledWith(keys[0], true)
+  })
+  it.each(['', 'disk'])(
+    'lets an owner stop an admin-started key without a delete operation, guard=%s',
+    async (guard) => {
+      const key = { ...keys[0], recording: true, admin_started: true }
+      api.settings.mockResolvedValueOnce({ ...policy, guard, keys: [key] })
+      api.toggle.mockResolvedValue(policy)
+      view = render()
+      await flushPromises()
+      expect(view.text()).toContain(history.startedByAdmin)
+      expect(view.text()).not.toContain(history.acceptStart)
+      expect(view.text()).not.toContain(history.remove)
+      expect(api.toggle).not.toHaveBeenCalled()
+      await view
+        .findAll('button')
+        .find((b) => b.text() === history.settings)!
+        .trigger('click')
+      expect(view.get('button[form="history-confirm"]').text()).toBe(history.stop)
+      expect(view.text()).toContain(history.stopping)
+      await view.get('#history-confirm').trigger('submit')
+      await flushPromises()
+      expect(api.toggle).toHaveBeenCalledWith(key, false)
+      expect(view.text()).toContain('question 11')
+    }
+  )
+  it('does not start automatically or override the disk guard', async () => {
+    api.settings.mockResolvedValue({
+      ...policy,
+      guard: 'disk',
+      keys: [{ ...keys[0], consented_at: '2026-12-16' }]
+    })
+    view = render()
+    await flushPromises()
+    expect(view.text()).toContain(history.restart)
+    expect(
+      view
+        .findAll('button')
+        .find((b) => b.text() === history.acceptStart)!
+        .attributes('disabled')
+    ).toBeDefined()
+    expect(api.toggle).not.toHaveBeenCalled()
   })
   it('ignores late results from the previous key', async () => {
     let finish!: (r: HistoryPage) => void

@@ -3,7 +3,35 @@ export default {
   description: 'Review authorized streaming Codex conversations by key.',
   pilot: 'History pilot',
   adminNotice:
-    'Configure access and limits only. Owners must confirm the notice for each key. Changing a viewer or retention pauses recording.',
+    'Select a key and confirm prior authorization to start recording. Otherwise the owner can opt in with one click. Deselecting a key stops recording and revokes access to it.',
+  retention: 'Retention period',
+  attestation:
+    'The customer authorized me to start this key. The owner alone uses the login and all users consented to the purpose, access, retention, and deletion terms.',
+  noAttestation: 'Leave unchecked to wait for the owner to confirm.',
+  ownerRestart: 'Only the owner can restart recording after a stop or a change in scope.',
+  saveAndStart: 'Save and start recording',
+  started: 'Saved and recording enabled',
+  startFailed: 'Recording could not be confirmed. Check the current status.',
+  pendingConsent: 'Awaiting confirmation',
+  restart: 'Recording stopped',
+  stopped: 'Stopped',
+  retired: 'Deleted key',
+  willStart: 'Starts on save',
+  willPause: 'Pauses on save',
+  adminOn: 'Recording · Started by admin',
+  startedByAdmin:
+    'An administrator started recording with prior authorization. You can stop at any time in Recording settings.',
+  acceptStart: 'Agree and start recording',
+  manage: 'Manage conversations',
+  accountRef: 'Account #{id}',
+  threadRef: 'Conversation ID {id}',
+  threadTime: 'Last question {time} · {n} turns',
+  askAdmin: 'For early removal, provide the conversation ID to an administrator.',
+  manageHint:
+    'Check the ID with the customer. Only retained IDs, last question times (Beijing time), and turn counts are shown. Titles and messages stay private.',
+  backToPolicy: 'Back to settings',
+  confirmRemove: 'Confirm permanent deletion',
+  removed: 'Conversation deleted. Usage and billing are unchanged.',
   account: 'Enroll this account',
   ownerQuota: 'Account limit (MiB)',
   warning: 'Warn at (%)',
@@ -24,7 +52,8 @@ export default {
   find: 'Search',
   today: 'Today',
   range: 'Narrow by time',
-  hours: 'Beijing time, up to 31 days. Narrow to a time range for keyword searches of up to 50 turns.',
+  hours:
+    'Beijing time, up to 31 days. Narrow to a time range for keyword searches of up to 50 turns.',
   threads: 'Conversations',
   turns: 'Turns',
   requests: 'Linked requests',
@@ -59,12 +88,13 @@ export default {
   near: 'Near the limit. Contact the administrator to adjust the quota.',
   full: 'Quota reached. Archiving paused. Model requests and billing are unaffected.',
   notice:
-    'Only new text questions and visible replies sent over streaming Codex HTTP are kept for {n} days. Redaction is imperfect. Avoid sensitive content. The owner can read and delete records.',
+    'Only new text questions and visible replies sent over streaming Codex HTTP are kept for {n} days. Redaction is imperfect. Avoid sensitive content. Contact an administrator for early deletion.',
   shared: 'Website user #{id} has read-only access.',
   exclusive: 'Only the account owner can view these records.',
   consent:
-    'I confirm the login is private to the owner and all key users have been informed of the purpose, access and deletion options and have authorized recording.',
-  stopping: 'Stopping prevents new recordings. Existing turns remain until they expire or are deleted.',
+    'By starting, you confirm that only the owner uses the login and all key users have authorized the purpose, access, retention, and deletion terms.',
+  stopping:
+    'Stopping prevents new recordings. Existing turns expire on schedule. Only you can restart recording.',
   confirmed: 'Saved',
   save: 'Save',
   cancel: 'Cancel',
@@ -84,9 +114,12 @@ export default {
   noKeys: 'No keys are available for this account.',
   issue: 'Some recent turns could not be saved. History may be incomplete.',
   guard_off: 'Site-wide archiving is disabled.',
-  diskWarning: 'Disk usage has reached the 70% warning level. New archiving will pause automatically at 80%.',
-  guard_disk: 'Disk usage reached 80%. New archiving is paused. Below 78%, it resumes only for authorized keys with recording enabled. Existing history remains available. Conversations during the pause will not be added later.',
-  guard_disk_unknown: 'Disk protection status is unavailable. Archiving is paused. Existing history remains available.',
+  diskWarning:
+    'Disk usage has reached the 70% warning level. New archiving will pause automatically at 80%.',
+  guard_disk:
+    'Disk usage reached 80%. New archiving is paused. Below 78%, it resumes only for authorized keys with recording enabled. Existing history remains available. Conversations during the pause will not be added later.',
+  guard_disk_unknown:
+    'Disk protection status is unavailable. Archiving is paused. Existing history remains available.',
   guard_metadata: 'Access information is unavailable. Archiving is paused.',
   guard_configuration: 'Storage or encryption configuration is incomplete. Archiving is disabled.'
 }

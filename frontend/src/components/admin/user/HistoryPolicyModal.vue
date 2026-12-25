@@ -1,9 +1,9 @@
 <template>
   <BaseDialog
-    :show="true"
+    :show="!managing"
     :title="t('history.pilot') + ' · #' + userId"
     width="wide"
-    @close="emit('close')"
+    @close="!busy && emit('close')"
   >
     <div v-if="error" class="mb-3 text-sm text-red-600" role="alert">
       {{ error }} <button class="underline" @click="load">{{ t('history.retry') }}</button>
@@ -26,7 +26,9 @@
         {{ t('history.diskWarning') }}
       </p>
       <label class="flex items-center gap-2 font-medium"
-        ><input type="checkbox" v-model="policy.enabled" />{{ t('history.account') }}</label
+        ><input type="checkbox" v-model="policy.enabled" @change="clearStarts" />{{
+          t('history.account')
+        }}</label
       >
       <div class="grid grid-cols-2 gap-3">
         <label
@@ -59,16 +61,19 @@
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <label class="flex min-w-0 items-center gap-2 font-medium"
-            ><input type="checkbox" v-model="key.allowed" /><span class="break-all"
-              >{{ key.name }} · #{{ key.id }}</span
-            ></label
+            ><input
+              type="checkbox"
+              v-model="key.allowed"
+              :disabled="key.retired"
+              @change="key.authorized_start = false"
+            /><span class="break-all">{{ key.name }} · #{{ key.id }}</span></label
           >
           <span class="text-xs text-gray-500 dark:text-gray-400"
-            >{{ t(key.recording ? 'history.on' : 'history.off') }} ·
+            >{{ t('history.' + status(key)) }} ·
             {{ t('history.storage', { used: mib(key.used_bytes), limit: key.quota_mib }) }}</span
           >
         </div>
-        <div class="grid gap-2 sm:grid-cols-3">
+        <div v-if="!key.retired" class="grid gap-2 sm:grid-cols-3">
           <label
             >{{ t('history.keyQuota')
             }}<input
@@ -80,8 +85,12 @@
               required
           /></label>
           <label
-            >{{ t('history.settings')
-            }}<select class="input mt-1" v-model.number="key.retention_days">
+            >{{ t('history.retention')
+            }}<select
+              class="input mt-1"
+              v-model.number="key.retention_days"
+              @change="key.authorized_start = false"
+            >
               <option v-for="n in [7, 15, 30]" :key="n" :value="n">
                 {{ t('history.days', { n }) }}
               </option>
@@ -89,9 +98,48 @@
           >
           <label
             >{{ t('history.viewer')
-            }}<input class="input mt-1" v-model.number="key.viewer_id" min="0" type="number"
+            }}<input
+              class="input mt-1"
+              v-model.number="key.viewer_id"
+              @input="key.authorized_start = false"
+              min="0"
+              type="number"
           /></label>
         </div>
+        <div v-if="policy.enabled && key.allowed && !key.retired">
+          <label
+            v-if="!key.recording && !key.consented_at"
+            class="flex items-start gap-2 rounded-lg bg-primary-50 p-3 text-sm dark:bg-primary-900/20"
+          >
+            <input
+              type="checkbox"
+              class="mt-1 shrink-0"
+              v-model="key.authorized_start"
+              :disabled="!!policy.guard"
+            />
+            <span
+              >{{ t('history.attestation') }}
+              <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{
+                t('history.noAttestation')
+              }}</span>
+            </span>
+          </label>
+          <p
+            v-else-if="!key.recording || scopeChanged(key)"
+            class="text-xs text-amber-700 dark:text-amber-300"
+          >
+            {{ t('history.ownerRestart') }}
+          </p>
+        </div>
+        <button
+          v-if="key.used_bytes > 0"
+          type="button"
+          class="text-sm font-medium text-primary-700 hover:underline dark:text-primary-300"
+          :disabled="busy"
+          @click="managing = key"
+        >
+          {{ t('history.manage') }}
+        </button>
       </fieldset>
       <section
         class="space-y-1 rounded-lg bg-gray-50 p-3 text-xs text-gray-600 dark:bg-dark-700 dark:text-gray-300"
@@ -113,18 +161,34 @@
       </section>
     </form>
     <template #footer>
-      <button class="btn btn-secondary" @click="emit('close')">{{ t('history.cancel') }}</button>
-      <button class="btn btn-primary" form="history-policy" :disabled="busy || !policy" type="submit">
-        {{ t('history.save') }}
+      <button class="btn btn-secondary" :disabled="busy" @click="emit('close')">
+        {{ t('history.cancel') }}
+      </button>
+      <button
+        class="btn btn-primary"
+        form="history-policy"
+        :disabled="busy || !policy"
+        type="submit"
+      >
+        {{ t(starting ? 'history.saveAndStart' : 'history.save') }}
       </button>
     </template>
   </BaseDialog>
+  <HistoryThreadManager
+    v-if="managing"
+    :key="managing.id"
+    :user-id="userId"
+    :history-key="managing"
+    @deleted="usageChanged = true"
+    @close="backToPolicy"
+  />
 </template>
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import { historyApi, type HistoryPolicy } from '@/api/history'
+import HistoryThreadManager from './HistoryThreadManager.vue'
+import { historyApi, type HistoryKey, type HistoryPolicy } from '@/api/history'
 import { useAppStore } from '@/stores/app'
 const props = defineProps<{ userId: number }>()
 const emit = defineEmits<{ close: [] }>()
@@ -132,16 +196,72 @@ const { t } = useI18n()
 const app = useAppStore()
 const policy = ref<HistoryPolicy>()
 const busy = ref(false)
+const managing = ref<HistoryKey>()
+let usageChanged = false
+let original = new Map<number, Pick<HistoryKey, 'retention_days' | 'viewer_id'>>()
+const starting = computed(
+  () => policy.value?.enabled && policy.value.keys.some((k) => k.allowed && k.authorized_start)
+)
+function clearStarts() {
+  policy.value?.keys.forEach((k) => {
+    k.authorized_start = false
+  })
+}
+function scopeChanged(key: HistoryKey) {
+  const before = original.get(key.id)
+  return (
+    before &&
+    (before.retention_days !== key.retention_days || before.viewer_id !== (key.viewer_id || 0))
+  )
+}
+function status(key: HistoryKey) {
+  const p = policy.value
+  if (key.retired) return 'retired'
+  if (!p?.enabled || !key.allowed) return 'off'
+  if (key.authorized_start) return 'willStart'
+  if (key.recording && scopeChanged(key)) return 'willPause'
+  if (!key.recording) return key.consented_at ? 'stopped' : 'pendingConsent'
+  if (p.guard || p.used_bytes >= p.quota_mib * 1048576 || key.used_bytes >= key.quota_mib * 1048576)
+    return 'paused'
+  return key.admin_started ? 'adminOn' : 'on'
+}
+async function backToPolicy() {
+  managing.value = undefined
+  const draft = policy.value
+  if (!draft || !usageChanged) return
+  busy.value = true
+  try {
+    // Refresh only usage. Keep unsaved edits and the original revision checks.
+    const fresh = await historyApi.policy(props.userId)
+    draft.used_bytes = fresh.used_bytes
+    const sizes = new Map(fresh.keys.map((k) => [k.id, k.used_bytes]))
+    draft.keys = draft.keys.filter((k) => !k.retired || sizes.has(k.id))
+    draft.keys.forEach((k) => {
+      k.used_bytes = sizes.get(k.id) ?? 0
+    })
+    usageChanged = false
+  } catch {
+    error.value = t('history.error')
+  } finally {
+    busy.value = false
+  }
+}
 const error = ref('')
 const mib = (n: number) => (n / 1048576).toFixed(2)
 // Never round a reading up across a warning, pause or recovery threshold.
-const diskUsage = (n?: number) =>
-  n == null ? '—' : (Math.floor(n * 100) / 100).toFixed(2) + '%'
+const diskUsage = (n?: number) => (n == null ? '—' : (Math.floor(n * 100) / 100).toFixed(2) + '%')
 async function load() {
   busy.value = true
   error.value = ''
   try {
     policy.value = await historyApi.policy(props.userId)
+    original = new Map(
+      policy.value.keys.map((k) => [
+        k.id,
+        { retention_days: k.retention_days, viewer_id: k.viewer_id }
+      ])
+    )
+    usageChanged = false
   } catch {
     error.value = t('history.error')
   } finally {
@@ -153,8 +273,17 @@ async function submit() {
   busy.value = true
   error.value = ''
   try {
-    await historyApi.configure(policy.value)
-    app.showSuccess(t('history.confirmed'))
+    const starts = policy.value.keys.filter((k) => k.authorized_start && k.allowed).map((k) => k.id)
+    const result = await historyApi.configure(policy.value)
+    if (
+      starts.length &&
+      !starts.every((id) => result.keys.some((k) => k.id === id && k.recording && k.admin_started))
+    ) {
+      await load()
+      error.value = t('history.startFailed')
+      return
+    }
+    app.showSuccess(t(starts.length ? 'history.started' : 'history.confirmed'))
     emit('close')
   } catch (e) {
     error.value = (e as Error).message || t('history.error')

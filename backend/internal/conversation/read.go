@@ -340,9 +340,14 @@ func (s *Service) Search(ctx context.Context, user int64, f Filter) (Page, error
 	return page, nil
 }
 
-// Only the owner can mutate content. Fence queued writes in the same transaction as deletion.
-func (s *Service) Change(ctx context.Context, user, key int64, thread string, title *string) error {
-	if !threadPattern.MatchString(thread) {
+// Rename is the only owner operation that modifies stored content. No title
+// value, empty or missing, can select a destructive operation.
+func (s *Service) Rename(ctx context.Context, user, key int64, thread, title string) error {
+	if !threadPattern.MatchString(thread) || utf8.RuneCountInString(title) > 80 {
+		return ErrInvalid
+	}
+	v := redact(title)
+	if v == "" {
 		return ErrInvalid
 	}
 	a, err := s.access(ctx, user, key)
@@ -361,35 +366,12 @@ func (s *Service) Change(ctx context.Context, user, key int64, thread string, ti
 	if err = tx.QueryRowContext(ctx, `SELECT api_key_id FROM conversation_keys WHERE user_id=$1 AND api_key_id=$2 AND allowed AND generation=$3 FOR UPDATE`, user, key, a.generation).Scan(&id); err != nil {
 		return ErrDenied
 	}
-	var res sql.Result
-	if title != nil {
-		if utf8.RuneCountInString(*title) > 80 {
-			return ErrInvalid
-		}
-		v := redact(*title)
-		if v == "" {
-			return ErrInvalid
-		}
-		res, err = tx.ExecContext(ctx, `UPDATE conversation_turns SET custom_title=$3 WHERE api_key_id=$1 AND thread_id=$2 AND expires_at>now()`, key, thread, s.seal(titleAAD(key, thread), []byte(v)))
-	} else {
-		if _, err = tx.ExecContext(ctx, `UPDATE conversation_keys SET generation=generation+1 WHERE api_key_id=$1`, key); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO conversation_deleted_messages(api_key_id,match_id,expires_at)
- SELECT api_key_id,match_id,now()+interval '30 days' FROM conversation_turns WHERE api_key_id=$1 AND thread_id=$2 GROUP BY api_key_id,match_id
- ON CONFLICT (api_key_id,match_id) DO UPDATE SET expires_at=excluded.expires_at`, key, thread); err != nil {
-			return err
-		}
-		res, err = tx.ExecContext(ctx, `DELETE FROM conversation_turns WHERE api_key_id=$1 AND thread_id=$2`, key, thread)
-	}
+	res, err := tx.ExecContext(ctx, `UPDATE conversation_turns SET custom_title=$3 WHERE api_key_id=$1 AND thread_id=$2 AND expires_at>now()`, key, thread, s.seal(titleAAD(key, thread), []byte(v)))
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrDenied
 	}
-	if err = tx.Commit(); err == nil && title == nil {
-		s.refresh()
-	}
-	return err
+	return tx.Commit()
 }

@@ -162,7 +162,7 @@ func TestPostgresHistorySweepBatches(t *testing.T) {
  INSERT INTO conversation_turns(api_key_id,scope,thread_id,match_id,prompt_object,title,status,ungrouped,size_bytes,created_at,expires_at)
  SELECT CASE WHEN i<=400 THEN 11 ELSE 12 END,1,'fixture',i::text,'synthetic/'||i,'','complete',false,1,now()-interval '1 day',
  CASE WHEN i<=400 THEN now()-interval '1 minute' ELSE now()+interval '1 day' END FROM generate_series(1,615) i;
- UPDATE api_keys SET deleted_at=now() WHERE id=12;`)
+ UPDATE users SET deleted_at=now() WHERE id=1;`)
 	require.NoError(t, err)
 	for i, want := range []int{625, 125, 0} {
 		require.NoError(t, s.sweep(ctx))

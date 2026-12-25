@@ -12,6 +12,9 @@ export interface HistoryKey {
   retention_days: number
   generation: number
   consented_at?: string
+  authorized_start?: boolean
+  admin_started?: boolean
+  retired?: boolean
   issue?: string
 }
 export interface HistoryPolicy {
@@ -63,6 +66,16 @@ export interface HistoryPage {
   cost: number
   other_cost?: number
 }
+export interface ThreadSummary {
+  thread: string
+  at: string
+  last_id: number
+  turns: number
+}
+export interface ThreadPage {
+  items: ThreadSummary[]
+  more: boolean
+}
 export const historyApi = {
   async settings() {
     return (await apiClient.get<HistoryPolicy>('/history/settings')).data
@@ -83,21 +96,53 @@ export const historyApi = {
   async rename(key: number, thread: string, title: string) {
     await apiClient.put(`/history/${key}/${thread}`, { title })
   },
-  async remove(key: number, thread: string) {
-    await apiClient.delete(`/history/${key}/${thread}`)
+  async adminThreads(user: number, key: number, page: number) {
+    return (
+      await apiClient.get<ThreadPage>(`/admin/history/${user}/keys/${key}/threads`, {
+        params: { page }
+      })
+    ).data
+  },
+  async adminDelete(user: number, key: number, item: ThreadSummary) {
+    const { thread, last_id, turns } = item
+    await apiClient.delete(`/admin/history/${user}/keys/${key}/threads/${thread}`, {
+      data: { last_id, turns, confirm: true }
+    })
   },
   async policy(id: number) {
     return (await apiClient.get<HistoryPolicy>(`/admin/history/${id}`)).data
   },
   async configure(p: HistoryPolicy) {
     const { user_id, enabled, revision, quota_mib, warn_percent } = p
-    const keys = p.keys.map(({ id, allowed, viewer_id, quota_mib, retention_days }) => ({
-      id,
-      allowed,
-      viewer_id: viewer_id || 0,
-      quota_mib,
-      retention_days
-    }))
+    const keys = p.keys
+      .filter((k) => !k.retired)
+      .map(
+        ({
+          id,
+          allowed,
+          viewer_id,
+          quota_mib,
+          retention_days,
+          generation,
+          authorized_start,
+          consented_at,
+          recording
+        }) => ({
+          generation,
+          authorized_start: !!(
+            enabled &&
+            allowed &&
+            !recording &&
+            !consented_at &&
+            authorized_start
+          ),
+          id,
+          allowed,
+          viewer_id: viewer_id || 0,
+          quota_mib,
+          retention_days
+        })
+      )
     return (
       await apiClient.put<HistoryPolicy>(`/admin/history/${user_id}`, {
         user_id,

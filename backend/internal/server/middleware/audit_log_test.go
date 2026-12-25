@@ -147,7 +147,7 @@ func TestPromptAuditMutationAuditRoutesHaveStableActionsAndOmitBodies(t *testing
 }
 
 func TestConversationAuditOmitsPrivateContent(t *testing.T) {
-	for _, route := range []string{"POST /api/v1/history/search", "PUT /api/v1/history/:key/:thread", "PUT /api/v1/admin/history/:id"} {
+	for _, route := range []string{"POST /api/v1/history/search", "PUT /api/v1/history/:key/:thread", "PUT /api/v1/admin/history/:id", "DELETE /api/v1/admin/history/:id/keys/:key/threads/:thread"} {
 		require.Contains(t, auditBodyOmittedRoutes, route)
 	}
 }
@@ -229,4 +229,13 @@ func TestAuditRecordsEveryMCPOAuthReadWithGrant(t *testing.T) {
 	require.Equal(t, "admin.users.read", logs[0].Action)
 	require.Equal(t, "grant-1", logs[0].Extra["mcp_grant_id"])
 	require.Equal(t, "admin_list_users", logs[0].Extra["mcp_tool"])
+}
+
+func TestHistoryAdminAuditIncludesOnlyGrantReferences(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	AuditHistoryStart(c, 11, 0, 7)
+	AuditHistoryStart(c, 12, 3, 15)
+	require.Equal(t, "admin.history.authorized_start", c.GetString(auditCtxKeyAction))
+	require.Equal(t, map[string]any{"history_grants": []historyStart{{11, 0, 7}, {12, 3, 15}}}, c.GetStringMap(auditCtxKeyExtra))
+	require.Contains(t, auditSensitiveReads, "GET /api/v1/admin/history/:id/keys/:key/threads")
 }

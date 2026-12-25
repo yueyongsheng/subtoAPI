@@ -109,17 +109,37 @@ func truncateAuditExtraString(value string, limit int) string {
 	return string(runes[:limit])
 }
 
+// Keep the raw policy out of logs. Only validated numeric references from
+// committed grants are attached to the authenticated actor's audit entry.
+type historyStart struct {
+	Key    int64 `json:"key_id"`
+	Viewer int64 `json:"viewer_id"`
+	Days   int   `json:"retention_days"`
+}
+
+func AuditHistoryStart(c *gin.Context, key, viewer int64, days int) {
+	SetAuditAction(c, "admin.history.authorized_start")
+	extra := c.GetStringMap(auditCtxKeyExtra)
+	if extra == nil {
+		extra = make(map[string]any)
+	}
+	grants, _ := extra["history_grants"].([]historyStart)
+	extra["history_grants"] = append(grants, historyStart{key, viewer, days})
+	c.Set(auditCtxKeyExtra, extra)
+}
+
 // auditSensitiveReads 需要审计的敏感 GET 读取（method+FullPath → 动作名）。
 var auditSensitiveReads = map[string]string{
-	"GET /api/v1/admin/accounts/data":             "admin.accounts.export",
-	"GET /api/v1/admin/proxies/data":              "admin.proxies.export",
-	"GET /api/v1/admin/redeem-codes/export":       "admin.redeem_codes.export",
-	"GET /api/v1/admin/backups/:id/download-url":  "admin.backups.download",
-	"GET /api/v1/admin/settings/admin-api-key":    "admin.admin_api_key.read",
-	"GET /api/v1/admin/users/:id/api-keys":        "admin.users.api_keys.read",
-	"GET /api/v1/admin/groups/:id/api-keys":       "admin.groups.api_keys.read",
-	"GET /api/v1/admin/backups/s3-config":         "admin.backups.s3_config.read",
-	"GET /api/v1/admin/data-management/s3/config": "admin.data_management.s3_config.read",
+	"GET /api/v1/admin/history/:id/keys/:key/threads": "admin.history.threads.list",
+	"GET /api/v1/admin/accounts/data":                 "admin.accounts.export",
+	"GET /api/v1/admin/proxies/data":                  "admin.proxies.export",
+	"GET /api/v1/admin/redeem-codes/export":           "admin.redeem_codes.export",
+	"GET /api/v1/admin/backups/:id/download-url":      "admin.backups.download",
+	"GET /api/v1/admin/settings/admin-api-key":        "admin.admin_api_key.read",
+	"GET /api/v1/admin/users/:id/api-keys":            "admin.users.api_keys.read",
+	"GET /api/v1/admin/groups/:id/api-keys":           "admin.groups.api_keys.read",
+	"GET /api/v1/admin/backups/s3-config":             "admin.backups.s3_config.read",
+	"GET /api/v1/admin/data-management/s3/config":     "admin.data_management.s3_config.read",
 }
 
 // auditActionOverrides 变更类请求的动作名精确映射（未命中时自动推导）。
@@ -149,20 +169,21 @@ var auditActionOverrides = map[string]string{
 // auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
-	"POST /api/v1/history/search":                               {},
-	"PUT /api/v1/history/:key/:thread":                          {},
-	"PUT /api/v1/admin/history/:id":                             {},
-	"PUT /api/v1/admin/settings/support-wechat":                 {}, // Binary invitation image.
-	"POST /api/v1/auth/passkey/login/finish":                    {},
-	"POST /api/v1/user/passkeys/register/finish":                {},
-	"POST /api/v1/admin/accounts/import/codex-session":          {},
-	"PUT /api/v1/admin/accounts/:id/ollama-cloud-usage/session": {},
-	"PUT /api/v1/admin/prompt-audit/config":                     {},
-	"POST /api/v1/admin/prompt-audit/endpoints/probe":           {},
-	"DELETE /api/v1/admin/prompt-audit/events/:id":              {},
-	"POST /api/v1/admin/prompt-audit/events/batch-delete":       {},
-	"POST /api/v1/admin/prompt-audit/events/delete-preview":     {},
-	"POST /api/v1/admin/prompt-audit/events/delete-by-filter":   {},
+	"DELETE /api/v1/admin/history/:id/keys/:key/threads/:thread": {},
+	"POST /api/v1/history/search":                                {},
+	"PUT /api/v1/history/:key/:thread":                           {},
+	"PUT /api/v1/admin/history/:id":                              {},
+	"PUT /api/v1/admin/settings/support-wechat":                  {}, // Binary invitation image.
+	"POST /api/v1/auth/passkey/login/finish":                     {},
+	"POST /api/v1/user/passkeys/register/finish":                 {},
+	"POST /api/v1/admin/accounts/import/codex-session":           {},
+	"PUT /api/v1/admin/accounts/:id/ollama-cloud-usage/session":  {},
+	"PUT /api/v1/admin/prompt-audit/config":                      {},
+	"POST /api/v1/admin/prompt-audit/endpoints/probe":            {},
+	"DELETE /api/v1/admin/prompt-audit/events/:id":               {},
+	"POST /api/v1/admin/prompt-audit/events/batch-delete":        {},
+	"POST /api/v1/admin/prompt-audit/events/delete-preview":      {},
+	"POST /api/v1/admin/prompt-audit/events/delete-by-filter":    {},
 }
 
 // NewAuditLogMiddleware 创建审计中间件。

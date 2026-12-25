@@ -8,18 +8,22 @@ import (
 )
 
 type Key struct {
-	Issue      string     `json:"issue,omitempty"`
-	ID         int64      `json:"id"`
-	Name       string     `json:"name"`
-	Allowed    bool       `json:"allowed"`
-	Recording  bool       `json:"recording"`
-	Viewer     int64      `json:"viewer_id"`
-	Quota      int        `json:"quota_mib"`
-	Used       int64      `json:"used_bytes"`
-	Days       int        `json:"retention_days"`
-	Owner      bool       `json:"owner"`
-	Consent    *time.Time `json:"consented_at,omitempty"`
-	Generation int64      `json:"generation"`
+	// Only an explicit, per-key attestation on the authenticated admin route can start a new grant.
+	AuthorizedStart bool       `json:"authorized_start,omitempty"`
+	AdminStarted    bool       `json:"admin_started,omitempty"`
+	Retired         bool       `json:"retired,omitempty"`
+	Issue           string     `json:"issue,omitempty"`
+	ID              int64      `json:"id"`
+	Name            string     `json:"name"`
+	Allowed         bool       `json:"allowed"`
+	Recording       bool       `json:"recording"`
+	Viewer          int64      `json:"viewer_id"`
+	Quota           int        `json:"quota_mib"`
+	Used            int64      `json:"used_bytes"`
+	Days            int        `json:"retention_days"`
+	Owner           bool       `json:"owner"`
+	Consent         *time.Time `json:"consented_at,omitempty"`
+	Generation      int64      `json:"generation"`
 }
 type Policy struct {
 	User     int64   `json:"user_id"`
@@ -54,9 +58,11 @@ func (s *Service) Policy(ctx context.Context, user int64, admin bool) (Policy, e
 		return p, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT p.id,p.name,COALESCE(k.allowed,false),COALESCE(k.recording,false),COALESCE(k.viewer_id,0),COALESCE(k.quota_mib,512),COALESCE(k.retention_days,7),p.user_id=$1,k.consent_at,COALESCE(k.generation,0),
- CASE WHEN p.user_id=$1 THEN COALESCE(k.used_bytes,0) ELSE (SELECT COALESCE(sum(t.size_bytes),0) FROM conversation_turns t WHERE t.api_key_id=p.id AND t.scope=k.scope) END,COALESCE(k.scope,0)
+ CASE WHEN p.user_id=$1 THEN COALESCE(k.used_bytes,0) ELSE (SELECT COALESCE(sum(t.size_bytes),0) FROM conversation_turns t WHERE t.api_key_id=p.id AND t.scope=k.scope) END,COALESCE(k.scope,0),
+ COALESCE(k.consent_version=$3,false),p.deleted_at IS NOT NULL
  FROM api_keys p LEFT JOIN conversation_keys k ON k.api_key_id=p.id AND k.user_id=p.user_id LEFT JOIN conversation_accounts a ON a.user_id=p.user_id
- WHERE p.deleted_at IS NULL AND (($2 AND p.user_id=$1) OR (NOT $2 AND a.enabled AND k.allowed AND (p.user_id=$1 OR k.viewer_id=$1))) ORDER BY p.id`, user, admin)
+ WHERE ($2 AND p.user_id=$1 AND (p.deleted_at IS NULL OR k.used_bytes>0))
+ OR (NOT $2 AND p.deleted_at IS NULL AND a.enabled AND k.allowed AND (p.user_id=$1 OR k.viewer_id=$1)) ORDER BY p.id`, user, admin, adminNoticeVersion)
 	if err != nil {
 		return p, err
 	}
@@ -64,8 +70,11 @@ func (s *Service) Policy(ctx context.Context, user int64, admin bool) (Policy, e
 	for rows.Next() {
 		var k Key
 		var scope int64
-		if err = rows.Scan(&k.ID, &k.Name, &k.Allowed, &k.Recording, &k.Viewer, &k.Quota, &k.Days, &k.Owner, &k.Consent, &k.Generation, &k.Used, &scope); err != nil {
+		if err = rows.Scan(&k.ID, &k.Name, &k.Allowed, &k.Recording, &k.Viewer, &k.Quota, &k.Days, &k.Owner, &k.Consent, &k.Generation, &k.Used, &scope, &k.AdminStarted, &k.Retired); err != nil {
 			return p, err
+		}
+		if k.Retired {
+			k.Allowed, k.Recording = false, false
 		}
 		if value, ok := s.recent.Load(k.ID); ok {
 			problem, valid := value.(issue)
@@ -105,8 +114,37 @@ func (s *Service) Policy(ctx context.Context, user int64, admin bool) (Policy, e
 	return p, nil
 }
 
-// Configure never enables recording. An owner has to accept the notice for that key.
-func (s *Service) Configure(ctx context.Context, p Policy) error {
+// Confirm administrator status at the point of use, including for callers outside HTTP.
+func requireAdmin(ctx context.Context, q rowQuery, actor int64) error {
+	if actor <= 0 {
+		return ErrDenied
+	}
+	var active bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND role='admin' AND status='active' AND deleted_at IS NULL)`, actor).Scan(&active)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return ErrDenied
+	}
+	return nil
+}
+
+func (s *Service) canStart() error {
+	if s == nil || s.bucket == nil {
+		return ErrDenied
+	}
+	state := s.policy.Load()
+	if state == nil || state.blocked != "" || time.Since(state.at) > time.Minute {
+		return errUnavailable
+	}
+	return nil
+}
+
+// Configure treats enrollment and recording as separate operations. A prior consent
+// timestamp is deliberately preserved after a stop, revocation or scope change.
+// Only the owner can restart these keys, even from a stale admin form.
+func (s *Service) Configure(ctx context.Context, actor int64, p Policy) error {
 	if s == nil || s.db == nil {
 		return errUnavailable
 	}
@@ -118,6 +156,9 @@ func (s *Service) Configure(ctx context.Context, p Policy) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err = requireAdmin(ctx, tx, actor); err != nil {
+		return err
+	}
 	if p.Revision == 0 {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO conversation_accounts(user_id,revision) SELECT id,0 FROM users WHERE id=$1 AND deleted_at IS NULL ON CONFLICT DO NOTHING`, p.User); err != nil {
 			return err
@@ -145,15 +186,32 @@ func (s *Service) Configure(ctx context.Context, p Policy) error {
 			return ErrInvalid
 		}
 		seen[k.ID] = true
-		// Changing a viewer or retention period requires fresh consent. Revoking a key fences out queued uploads.
+		// An explicit start is conditional on the exact key version the admin saw.
+		// Ignore all client-supplied read fields (recording, consent, owner, etc.).
+		if k.AuthorizedStart {
+			if !p.Enabled || !k.Allowed || k.Generation < 0 {
+				return ErrInvalid
+			}
+			if err = s.canStart(); err != nil {
+				return err
+			}
+		}
 		var id int64
-		err = tx.QueryRowContext(ctx, `INSERT INTO conversation_keys AS c (api_key_id,user_id,allowed,quota_mib,retention_days,viewer_id)
-  SELECT id,user_id,$3,$4,$5,NULLIF($6::bigint,0) FROM api_keys WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL
-  AND ($6=0 OR EXISTS (SELECT 1 FROM users WHERE id=$6 AND deleted_at IS NULL AND status='active'))
-  ON CONFLICT(api_key_id) DO UPDATE SET allowed=excluded.allowed,quota_mib=excluded.quota_mib,retention_days=excluded.retention_days,viewer_id=excluded.viewer_id,
-  recording=c.recording AND excluded.allowed AND c.viewer_id IS NOT DISTINCT FROM excluded.viewer_id AND c.retention_days=excluded.retention_days,
-  scope=c.scope+CASE WHEN c.viewer_id IS DISTINCT FROM excluded.viewer_id OR c.allowed<>excluded.allowed THEN 1 ELSE 0 END,
-  generation=c.generation+1 WHERE c.user_id=excluded.user_id RETURNING api_key_id`, k.ID, p.User, k.Allowed, k.Quota, k.Days, k.Viewer).Scan(&id)
+		err = tx.QueryRowContext(ctx, `INSERT INTO conversation_keys AS c
+ (api_key_id,user_id,allowed,quota_mib,retention_days,viewer_id,recording,consent_at,consent_version)
+ SELECT p.id,p.user_id,$3,$4,$5,NULLIF($6::bigint,0),$7::boolean,
+ CASE WHEN $7 THEN clock_timestamp() END,CASE WHEN $7 THEN $8::text END
+ FROM api_keys p JOIN users u ON u.id=p.user_id
+ WHERE p.id=$1 AND p.user_id=$2 AND p.deleted_at IS NULL AND u.deleted_at IS NULL
+ AND (NOT $7 OR (p.status='active' AND u.status='active'
+      AND ($9::bigint=0 OR EXISTS (SELECT FROM conversation_keys WHERE api_key_id=$1 AND generation=$9))))
+ AND ($6=0 OR EXISTS (SELECT 1 FROM users WHERE id=$6 AND deleted_at IS NULL AND status='active'))
+ ON CONFLICT(api_key_id) DO UPDATE SET allowed=excluded.allowed,quota_mib=excluded.quota_mib,retention_days=excluded.retention_days,viewer_id=excluded.viewer_id,
+ recording=excluded.recording OR (c.recording AND excluded.allowed AND c.viewer_id IS NOT DISTINCT FROM excluded.viewer_id AND c.retention_days=excluded.retention_days),
+ consent_at=COALESCE(excluded.consent_at,c.consent_at),consent_version=COALESCE(excluded.consent_version,c.consent_version),
+ scope=c.scope+CASE WHEN c.viewer_id IS DISTINCT FROM excluded.viewer_id OR c.allowed<>excluded.allowed THEN 1 ELSE 0 END,
+ generation=c.generation+1 WHERE c.user_id=excluded.user_id AND (NOT $7 OR (c.consent_at IS NULL AND NOT c.recording AND c.generation=$9))
+ RETURNING api_key_id`, k.ID, p.User, k.Allowed, k.Quota, k.Days, k.Viewer, k.AuthorizedStart, adminNoticeVersion, k.Generation).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInvalid
 		}
@@ -170,18 +228,17 @@ func (s *Service) Recording(ctx context.Context, user, key, generation int64, st
 	if start && !consent {
 		return ErrInvalid
 	}
-	if s.bucket == nil {
+	if s == nil || s.db == nil {
 		return ErrDenied
 	}
 	if start {
-		state := s.policy.Load()
-		if state == nil || state.blocked != "" || time.Since(state.at) > time.Minute {
-			return errUnavailable
+		if err := s.canStart(); err != nil {
+			return err
 		}
 	}
 	var id int64
 	err := s.db.QueryRowContext(ctx, `UPDATE conversation_keys k SET recording=$4,generation=generation+1,
- consent_at=CASE WHEN $4 THEN now() ELSE consent_at END,consent_version=CASE WHEN $4 THEN $5 ELSE consent_version END
+ consent_at=CASE WHEN $4 THEN clock_timestamp() ELSE consent_at END,consent_version=CASE WHEN $4 THEN $5 ELSE consent_version END
  FROM conversation_accounts a,api_keys p WHERE k.api_key_id=$1 AND k.user_id=$2 AND k.generation=$3 AND k.allowed AND a.user_id=k.user_id AND a.enabled
  AND p.id=k.api_key_id AND p.user_id=k.user_id AND p.deleted_at IS NULL AND (NOT $4 OR p.status='active') RETURNING k.api_key_id`, key, user, generation, start, noticeVersion).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {

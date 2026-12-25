@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const testAdmin int64 = 9
+
 // Opt in with a disposable loopback PostgreSQL instance. Each test creates and
 // drops its own empty schema. Never read the application database configuration.
 func isolated(t *testing.T) (*Service, *memoryStore) {
@@ -39,10 +41,11 @@ func isolated(t *testing.T) (*Service, *memoryStore) {
 	_, err = db.Exec("CREATE SCHEMA " + schema)
 	require.NoError(t, err)
 	t.Cleanup(func() { _, err := db.Exec("DROP SCHEMA " + schema + " CASCADE"); require.NoError(t, err) })
-	_, err = db.Exec(`CREATE TABLE users(id bigint PRIMARY KEY,status text DEFAULT 'active',deleted_at timestamptz);
+	_, err = db.Exec(`CREATE TABLE users(id bigint PRIMARY KEY,role text DEFAULT 'user',status text DEFAULT 'active',deleted_at timestamptz);
  CREATE TABLE api_keys(id bigint PRIMARY KEY,user_id bigint REFERENCES users(id),name text,status text DEFAULT 'active',deleted_at timestamptz);
  CREATE TABLE usage_logs(id bigserial PRIMARY KEY,api_key_id bigint,user_id bigint,request_id text,created_at timestamptz DEFAULT now(),actual_cost numeric(20,10),requested_model text,model text);
  INSERT INTO users(id) VALUES(1),(2),(3),(4);
+ INSERT INTO users(id,role) VALUES(9,'admin');
  INSERT INTO api_keys(id,user_id,name) VALUES(11,1,'Orders'),(12,1,'Reports'),(21,2,'Private');`)
 	require.NoError(t, err)
 	ddl, err := os.ReadFile("../../migrations/254_conversation_history.sql")
@@ -64,8 +67,8 @@ func isolated(t *testing.T) (*Service, *memoryStore) {
 	for i := range p.Keys {
 		p.Keys[i].Allowed = true
 	}
-	require.NoError(t, s.Configure(ctx, p))
-	require.ErrorIs(t, s.Configure(ctx, p), ErrInvalid)
+	require.NoError(t, s.Configure(ctx, testAdmin, p))
+	require.ErrorIs(t, s.Configure(ctx, testAdmin, p), ErrInvalid)
 	require.True(t, s.Member(3))
 	require.False(t, s.Member(2))
 	require.Nil(t, s.Begin(1, 11, "x", []byte(question), time.Now()))
@@ -156,8 +159,8 @@ func TestPostgresHistory(t *testing.T) {
 	_, err = s.Search(ctx, 3, day(12))
 	require.ErrorIs(t, err, ErrDenied)
 	title := "检验分页"
-	require.ErrorIs(t, s.Change(ctx, 3, 11, thread, &title), ErrDenied)
-	require.NoError(t, s.Change(ctx, 1, 11, thread, &title))
+	require.ErrorIs(t, s.Rename(ctx, 3, 11, thread, title), ErrDenied)
+	require.NoError(t, s.Rename(ctx, 1, 11, thread, title))
 	f.Keyword = title
 	hits, err = s.Search(ctx, 1, f)
 	require.NoError(t, err)
@@ -184,7 +187,7 @@ func TestPostgresToolsAndDeletion(t *testing.T) {
 	require.Equal(t, "end", p.Items[0].Answer)
 	require.Equal(t, "complete", p.Items[0].Status)
 	pending := collect(t, s, 11, "a", question, stream("too late"), "queued")
-	require.NoError(t, s.Change(ctx, 1, 11, a.thread, nil))
+	require.NoError(t, s.AdminDelete(ctx, testAdmin, 1, 11, previewThread(t, s, 11, a.thread)))
 	require.ErrorIs(t, s.store(ctx, pending), ErrDenied)
 	p, err = s.Search(ctx, 1, f)
 	require.NoError(t, err)
@@ -220,7 +223,7 @@ func TestPostgresRevocationDuringReadAndWrite(t *testing.T) {
 	p, err := s.Policy(ctx, 1, true)
 	require.NoError(t, err)
 	p.Keys[0].Viewer = 4
-	m.onGet = func() { m.onGet = nil; require.NoError(t, s.Configure(ctx, p)) }
+	m.onGet = func() { m.onGet = nil; require.NoError(t, s.Configure(ctx, testAdmin, p)) }
 	_, err = s.Search(ctx, 3, f)
 	require.ErrorIs(t, err, ErrDenied)
 	page, err := s.Search(ctx, 4, f)
@@ -232,7 +235,7 @@ func TestPostgresRevocationDuringReadAndWrite(t *testing.T) {
 	require.NoError(t, s.Recording(ctx, 1, 11, p.Keys[0].Generation, true, true))
 	next := collect(t, s, 11, "x", question, stream("next"), "b")
 	require.NotEqual(t, a.thread, next.thread)
-	m.afterPut = func() { p.Enabled = false; require.NoError(t, s.Configure(ctx, p)) }
+	m.afterPut = func() { p.Enabled = false; require.NoError(t, s.Configure(ctx, testAdmin, p)) }
 	require.ErrorIs(t, s.store(ctx, next), ErrDenied)
 	_, err = s.Search(ctx, 1, f)
 	require.ErrorIs(t, err, ErrDenied)
@@ -259,7 +262,7 @@ func TestPostgresQuotaAndGuard(t *testing.T) {
 	require.NoError(t, err)
 	p.Quota = 2
 	p.Keys[0].Quota = 1
-	require.NoError(t, s.Configure(ctx, p))
+	require.NoError(t, s.Configure(ctx, testAdmin, p))
 	s.db.SetMaxOpenConns(6)
 	var wg sync.WaitGroup
 	results := make(chan error, 24)
@@ -284,7 +287,7 @@ func TestPostgresQuotaAndGuard(t *testing.T) {
 	require.NoError(t, err)
 	require.Less(t, p.Used, int64(mib))
 	p.Quota = 1
-	require.NoError(t, s.Configure(ctx, p))
+	require.NoError(t, s.Configure(ctx, testAdmin, p))
 	a = collect(t, s, 12, "b", question, stream("reply"), "other")
 	a.prompt = strings.Repeat("b ", maxText/2)
 	a.answer = a.prompt
@@ -353,8 +356,10 @@ func TestPostgresDiskPauseAllowsDeletionAndExpiry(t *testing.T) {
 	s.disk = func() (float64, error) { return 85, nil }
 	s.refresh()
 	require.Equal(t, "disk", s.policy.Load().blocked)
-	require.ErrorIs(t, s.Change(ctx, 3, 11, manual.thread, nil), ErrDenied)
-	require.NoError(t, s.Change(ctx, 1, 11, manual.thread, nil))
+	summary := previewThread(t, s, 11, manual.thread)
+	require.ErrorIs(t, s.AdminDelete(ctx, 3, 1, 11, summary), ErrDenied)
+	require.ErrorIs(t, s.AdminDelete(ctx, 1, 1, 11, summary), ErrDenied)
+	require.NoError(t, s.AdminDelete(ctx, testAdmin, 1, 11, summary))
 	require.NoError(t, s.sweep(ctx))
 	require.Len(t, m.data, 1)
 	_, err := s.db.Exec(`UPDATE conversation_turns SET expires_at=now()-interval '1 second' WHERE api_key_id=12`)

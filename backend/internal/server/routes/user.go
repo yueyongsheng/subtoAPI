@@ -31,8 +31,7 @@ func RegisterUserRoutes(
 			archive.GET("/settings", h.History.Settings)
 			archive.PUT("/recording", h.History.Toggle)
 			archive.POST("/search", panelRateLimiter.Heavy(), h.History.Search)
-			archive.PUT("/:key/:thread", h.History.Change)
-			archive.DELETE("/:key/:thread", h.History.Change)
+			archive.PUT("/:key/:thread", h.History.Rename)
 		}
 		// 用户接口
 		user := authenticated.Group("/user")

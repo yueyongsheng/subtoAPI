@@ -84,7 +84,7 @@ func TestPostgresSearchScopeAndQuotaRelease(t *testing.T) {
 	p, err := s.Policy(ctx, 1, true)
 	require.NoError(t, err)
 	require.Positive(t, p.Used)
-	require.NoError(t, s.Change(ctx, 1, 11, page.Items[0].Thread, nil))
+	require.NoError(t, s.AdminDelete(ctx, testAdmin, 1, 11, previewThread(t, s, 11, page.Items[0].Thread)))
 	p, err = s.Policy(ctx, 1, true)
 	require.NoError(t, err)
 	require.Zero(t, p.Used)

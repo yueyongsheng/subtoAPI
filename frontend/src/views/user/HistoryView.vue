@@ -42,8 +42,7 @@ const loading = ref(false)
 const reading = ref(false)
 const saving = ref(false)
 const error = ref('')
-const modal = ref<'' | 'rename' | 'remove' | 'settings'>('')
-const consent = ref(false)
+const modal = ref<'' | 'rename' | 'settings'>('')
 const name = ref('')
 const money = (n: number) => '$' + n.toFixed(8).replace(/0{1,6}$/, '')
 const format = (value: string) =>
@@ -83,7 +82,6 @@ function clearDetail() {
   selected.value = undefined
   reading.value = false
   modal.value = ''
-  consent.value = false
   name.value = ''
 }
 function clear() {
@@ -166,7 +164,6 @@ async function open(row: HistoryItem, page = 1, all = false) {
   }
 }
 function dialog(action: typeof modal.value) {
-  consent.value = false
   name.value = action === 'rename' ? selected.value?.title || '' : ''
   modal.value = action
 }
@@ -180,26 +177,24 @@ function reset() {
   Object.assign(draft, initial())
   void query()
 }
-async function save() {
+async function save(action: 'start' | 'settings' | 'rename' | '' = modal.value) {
   const active = key.value
   const row = selected.value
-  const action = modal.value
   if (saving.value || !active?.owner || !action) return
+  if (action === 'start' && (active.recording || guard.value)) return
+  if (action === 'settings' && !active.recording) return
   saving.value = true
   try {
-    if (action === 'settings') policy.value = await historyApi.toggle(active, consent.value)
+    if (action === 'settings' || action === 'start') policy.value = await historyApi.toggle(active, action === 'start')
     else if (row && action === 'rename')
       await historyApi.rename(active.id, row.thread, name.value.trim())
-    else if (row && action === 'remove') await historyApi.remove(active.id, row.thread)
     else return
     app.showSuccess(t('history.confirmed'))
     modal.value = ''
-    consent.value = false
     if (action === 'rename') await query(filter.value?.page || 1, row?.thread)
     else await refresh()
   } catch (e) {
     modal.value = ''
-    consent.value = false
     failed(e)
   } finally {
     saving.value = false
@@ -272,11 +267,12 @@ onUnmounted(() => {
                 </div>
               </div>
               <button
-                v-if="key.owner"
+                v-if="key.owner && key.recording"
+                :disabled="saving"
                 class="btn btn-secondary"
                 @click="dialog('settings')"
               >
-                {{ t('history.settings') }}</button><span v-else class="muted">{{
+                {{ t('history.settings') }}</button><span v-else-if="!key.owner" class="muted">{{
                 t('history.readonly')
               }}</span>
             </div>
@@ -288,6 +284,18 @@ onUnmounted(() => {
           >
             {{ t('history.' + (guard || (utilization >= policy.warn_percent ? 'near' : 'issue'))) }}
           </div>
+          <div v-if="key.owner && !key.recording" class="rounded-xl bg-primary-50 p-4 dark:bg-primary-900/20">
+            <h3 class="font-semibold">{{ t(key.consented_at ? 'history.restart' : 'history.pendingConsent') }}</h3>
+            <p class="mt-1 text-xs leading-relaxed">
+              {{ t('history.notice', { n: key.retention_days }) }}
+              {{ key.viewer_id ? t('history.shared', { id: key.viewer_id }) : t('history.exclusive') }}
+              {{ t('history.consent') }}
+            </p>
+            <button class="btn btn-primary mt-3" :disabled="saving || !!guard" @click="save('start')">
+              {{ t('history.acceptStart') }}
+            </button>
+          </div>
+          <p v-else-if="key.owner && key.admin_started" class="muted">{{ t('history.startedByAdmin') }}</p>
           <form class="space-y-3" @submit.prevent="query()">
             <div class="grid grid-cols-2 items-end gap-3 lg:grid-cols-[1fr_1fr_1.1fr_1.5fr_auto]">
               <label
@@ -426,16 +434,16 @@ onUnmounted(() => {
             <div
               class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-5 py-4 dark:border-dark-600"
             >
-              <h2 class="min-w-0 break-words font-semibold">{{ selected.title }}</h2>
+              <div class="min-w-0">
+                <h2 class="break-words font-semibold">{{ selected.title }}</h2>
+                <p v-if="key.owner" class="muted mt-1">{{ t('history.threadRef', { id: selected.thread.slice(0, 12) }) }} · {{ t('history.askAdmin') }}</p>
+              </div>
               <div v-if="key.owner" class="flex gap-3 text-xs">
                 <button
                   class="link"
                   @click="dialog('rename')"
                 >
-                  {{ t('history.rename') }}</button
-                ><button class="text-red-600 dark:text-red-400" @click="modal = 'remove'">
-                  {{ t('history.remove') }}
-                </button>
+                  {{ t('history.rename') }}</button>
               </div>
             </div>
             <div class="px-5 pt-3 text-xs">
@@ -503,7 +511,7 @@ onUnmounted(() => {
           :title="t('history.' + modal)"
           @close="dialog('')"
         >
-          <form id="history-confirm" @submit.prevent="save" class="space-y-4 leading-relaxed">
+          <form id="history-confirm" @submit.prevent="save()" class="space-y-4 leading-relaxed">
             <strong class="break-words">{{ modal === 'settings' ? key.name : selected?.title }}</strong>
             <input
               v-if="modal === 'rename'"
@@ -514,7 +522,6 @@ onUnmounted(() => {
               :aria-label="t('history.rename')"
               autocomplete="off"
             />
-            <p v-else-if="modal === 'remove'">{{ t('history.removeHint') }}</p>
             <template v-else>
               <p>
                 {{ t('history.notice', { n: key.retention_days }) }}
@@ -525,11 +532,6 @@ onUnmounted(() => {
                 {{ t('history.ownerQuota') }} ·
                 {{ t('history.storage', { used: mib(policy.used_bytes), limit: policy.quota_mib }) }}
               </p>
-              <label v-if="!key.recording" class="flex gap-3 rounded-lg bg-gray-50 p-3 dark:bg-dark-700"
-                ><input v-model="consent" type="checkbox" required class="mt-1 shrink-0" />{{
-                  t('history.consent')
-                }}</label
-              >
             </template>
           </form>
           <template #footer
@@ -542,26 +544,10 @@ onUnmounted(() => {
             <button
               type="submit"
               form="history-confirm"
-              class="btn"
-              :class="modal === 'remove' ? 'bg-red-600 text-white' : 'btn-primary'"
-              :disabled="
-                saving ||
-                (modal === 'settings' && !key.recording && (!consent || !!guard)) ||
-                (modal === 'rename' && !name.trim())
-              "
+              class="btn btn-primary"
+              :disabled="saving || (modal === 'rename' && !name.trim())"
             >
-              {{
-                t(
-                  'history.' +
-                    (modal === 'settings'
-                      ? key.recording
-                        ? 'stop'
-                        : 'start'
-                      : modal === 'remove'
-                        ? 'remove'
-                        : 'save')
-                )
-              }}
+              {{ t(modal === 'settings' ? 'history.stop' : 'history.save') }}
             </button>
           </template>
         </BaseDialog>

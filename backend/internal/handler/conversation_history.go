@@ -48,12 +48,13 @@ func (h *OpenAIGatewayHandler) beginHistory(c *gin.Context, owner, key int64, bo
 }
 
 // Only authenticated web identities can use this feature. Admin APIs manage
-// enrollment and limits only, never a tenant's conversation body.
+// grants, quotas and deletion by reference, never a tenant's conversation body.
 func (h *HistoryHandler) handle(c *gin.Context, admin bool, do func(context.Context, int64) (any, error)) {
 	c.Header("Cache-Control", "private, no-store")
 	sub, ok := middleware.GetAuthSubjectFromContext(c)
 	method := c.GetString("auth_method")
-	if !ok || sub.UserID <= 0 || h == nil || h.history == nil || (method != "" && method != "jwt") || (admin && method != "jwt") {
+	role, _ := middleware.GetUserRoleFromContext(c)
+	if !ok || sub.UserID <= 0 || h == nil || h.history == nil || (method != "" && method != "jwt") || (admin && (method != "jwt" || role != service.RoleAdmin)) {
 		response.Forbidden(c, "仅允许已登录的授权用户访问")
 		return
 	}
@@ -87,14 +88,19 @@ func (h *HistoryHandler) AdminSettings(c *gin.Context) {
 	})
 }
 func (h *HistoryHandler) AdminSave(c *gin.Context) {
-	h.handle(c, true, func(ctx context.Context, _ int64) (any, error) {
+	h.handle(c, true, func(ctx context.Context, actor int64) (any, error) {
 		var p conversation.Policy
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		if err != nil || id <= 0 || c.ShouldBindJSON(&p) != nil || p.User != id {
 			return nil, conversation.ErrInvalid
 		}
-		if err = h.history.Configure(ctx, p); err != nil {
+		if err = h.history.Configure(ctx, actor, p); err != nil {
 			return nil, err
+		}
+		for _, k := range p.Keys {
+			if k.AuthorizedStart {
+				middleware.AuditHistoryStart(c, k.ID, k.Viewer, k.Days)
+			}
 		}
 		return h.history.Policy(ctx, id, true)
 	})
@@ -125,18 +131,56 @@ func (h *HistoryHandler) Search(c *gin.Context) {
 		return h.history.Search(ctx, user, f)
 	})
 }
-func (h *HistoryHandler) Change(c *gin.Context) {
+func (h *HistoryHandler) Rename(c *gin.Context) {
 	h.handle(c, false, func(ctx context.Context, user int64) (any, error) {
 		key, err := strconv.ParseInt(c.Param("key"), 10, 64)
-		if err != nil {
-			return nil, conversation.ErrInvalid
-		}
 		var in struct {
 			Title *string `json:"title"`
 		}
-		if c.Request.Method == http.MethodPut && (c.ShouldBindJSON(&in) != nil || in.Title == nil) {
+		if c.Request.Method != http.MethodPut || err != nil || key <= 0 || c.ShouldBindJSON(&in) != nil || in.Title == nil {
 			return nil, conversation.ErrInvalid
 		}
-		return true, h.history.Change(ctx, user, key, c.Param("thread"), in.Title)
+		return true, h.history.Rename(ctx, user, key, c.Param("thread"), *in.Title)
+	})
+}
+
+func historyTarget(c *gin.Context) (int64, int64, error) {
+	owner, e1 := strconv.ParseInt(c.Param("id"), 10, 64)
+	key, e2 := strconv.ParseInt(c.Param("key"), 10, 64)
+	if e1 != nil || e2 != nil || owner <= 0 || key <= 0 {
+		return 0, 0, conversation.ErrInvalid
+	}
+	return owner, key, nil
+}
+
+func (h *HistoryHandler) AdminThreads(c *gin.Context) {
+	h.handle(c, true, func(ctx context.Context, actor int64) (any, error) {
+		owner, key, err := historyTarget(c)
+		page, pageErr := strconv.Atoi(c.DefaultQuery("page", "1"))
+		if err != nil || pageErr != nil {
+			return nil, conversation.ErrInvalid
+		}
+		return h.history.AdminThreads(ctx, actor, owner, key, page)
+	})
+}
+
+func (h *HistoryHandler) AdminDelete(c *gin.Context) {
+	h.handle(c, true, func(ctx context.Context, actor int64) (any, error) {
+		owner, key, err := historyTarget(c)
+		var in struct {
+			LastID  int64 `json:"last_id"`
+			Turns   int   `json:"turns"`
+			Confirm bool  `json:"confirm"`
+		}
+		if err != nil || c.Request.Method != http.MethodDelete || c.ShouldBindJSON(&in) != nil || !in.Confirm {
+			return nil, conversation.ErrInvalid
+		}
+		preview := conversation.ThreadSummary{Thread: c.Param("thread"), LastID: in.LastID, Turns: in.Turns}
+		middleware.SetAuditAction(c, "admin.history.thread.delete")
+		if err = h.history.AdminDelete(ctx, actor, owner, key, preview); err != nil {
+			return nil, err
+		}
+		middleware.SetAuditExtra(c, map[string]any{"matched_count": in.Turns, "confirm": true})
+		return true, nil
 	})
 }

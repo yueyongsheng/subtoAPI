@@ -208,9 +208,11 @@ func (s *Service) sweep(ctx context.Context) error {
  SELECT api_key_id,match_id FROM conversation_deleted_messages WHERE expires_at<=now() ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED)`); err != nil {
 		return err
 	}
+	// Retiring a credential revokes access immediately. It is not a manual
+	// archive deletion. Normal expiry and account erasure still apply.
 	if _, err := s.db.ExecContext(ctx, `WITH removed_keys AS MATERIALIZED (
- SELECT k.api_key_id FROM conversation_keys k JOIN api_keys p ON p.id=k.api_key_id JOIN users u ON u.id=k.user_id
- WHERE p.deleted_at IS NOT NULL OR u.deleted_at IS NOT NULL
+ SELECT k.api_key_id FROM conversation_keys k JOIN users u ON u.id=k.user_id
+ WHERE u.deleted_at IS NOT NULL
  ), expired AS (
  SELECT id FROM conversation_turns WHERE expires_at<=now() ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED
  ), removed AS (

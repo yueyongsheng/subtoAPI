@@ -14,7 +14,9 @@ import (
 
 const mib = 1 << 20
 const queueLimit = 32 * mib
-const noticeVersion = "history-v1"
+const legacyNoticeVersion = "history-v1"
+const noticeVersion = "history-v2-owner"
+const adminNoticeVersion = "history-v2-admin"
 
 // Pace this pilot even when the bucket is unusually fast. The minimum gaps
 // apply only to background work and history reads, never to a gateway worker.
@@ -325,7 +327,7 @@ func (s *Service) verify(ctx context.Context, q rowQuery, a candidate, bytes int
 	var total, key int64
 	query := `SELECT a.quota_mib::bigint*1048576,k.quota_mib::bigint*1048576
  FROM conversation_accounts a JOIN conversation_keys k ON a.user_id=k.user_id JOIN api_keys p ON p.id=k.api_key_id AND p.user_id=k.user_id JOIN users u ON u.id=k.user_id
- WHERE a.user_id=$1 AND a.enabled AND k.api_key_id=$2 AND k.generation=$3 AND k.scope=$4 AND k.allowed AND k.recording AND k.consent_at<=$5 AND k.consent_version=$6
+ WHERE a.user_id=$1 AND a.enabled AND k.api_key_id=$2 AND k.generation=$3 AND k.scope=$4 AND k.allowed AND k.recording AND k.consent_at<=$5 AND k.consent_version IN ($6,$10,$11)
  AND p.deleted_at IS NULL AND p.status='active' AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS (SELECT 1 FROM conversation_requests WHERE api_key_id=$2 AND request_id=$7)
  AND NOT EXISTS (SELECT 1 FROM conversation_deleted_messages WHERE api_key_id=$2 AND match_id=$8 AND expires_at>now())
  AND (NOT $9 OR NOT EXISTS (SELECT 1 FROM conversation_turns WHERE api_key_id=$2 AND match_id=$8))`
@@ -333,7 +335,7 @@ func (s *Service) verify(ctx context.Context, q rowQuery, a candidate, bytes int
 		query += " FOR UPDATE OF k"
 	}
 	err := q.QueryRowContext(ctx, query,
-		g.owner, g.key, g.generation, g.scope, a.started, noticeVersion, a.request, a.match, a.identified).Scan(&total, &key)
+		g.owner, g.key, g.generation, g.scope, a.started, noticeVersion, a.request, a.match, a.identified, legacyNoticeVersion, adminNoticeVersion).Scan(&total, &key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
 	}

@@ -75,7 +75,7 @@ func TestPostgresRetentionStartsBeforeUpload(t *testing.T) {
 		p, err := s.Policy(ctx, 1, true)
 		require.NoError(t, err)
 		p.Keys[0].Days = days
-		require.NoError(t, s.Configure(ctx, p))
+		require.NoError(t, s.Configure(ctx, testAdmin, p))
 		p, err = s.Policy(ctx, 1, true)
 		require.NoError(t, err)
 		require.NoError(t, s.Recording(ctx, 1, 11, p.Keys[0].Generation, true, true))
