@@ -45,44 +45,6 @@ func clip(v string, max int) string {
 	}
 	return v[:max]
 }
-func textOf(item gjson.Result, kind string) (string, bool) {
-	content := item.Get("content")
-	if content.Type == gjson.String {
-		return strings.Clone(clip(content.Str, maxText)), len(content.Str) > maxText
-	}
-	var b strings.Builder
-	cut := false
-	if content.IsArray() {
-		content.ForEach(func(_, v gjson.Result) bool {
-			if v.Get("type").Str != kind {
-				return true
-			}
-			text := v.Get("text").Str
-			if b.Len() > 0 && b.Len() < maxText {
-				_ = b.WriteByte('\n')
-			}
-			if len(text) > maxText-b.Len() {
-				cut = true
-			}
-			_, _ = b.WriteString(clip(text, maxText-b.Len()))
-			return !cut
-		})
-	}
-	return b.String(), cut
-}
-func explicitPrompt(v string) bool {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return false
-	}
-	lowered := strings.ToLower(v)
-	for _, prefix := range []string{"# agents.md instructions", "<environment_context>", "<system-reminder>", "<permissions instructions>", "<turn_aborted>", "<user_instructions>", "<app-context>", "<subagent_notification>", "<instructions>", "<skill>", "<untrusted", "<image", "<additional_context>", "<ide_", "<file", "<attached", "<context>", "<collaboration_mode>", "<realtime_", "<shell_", "<developer_", "<codex_", "<agent_", "## open tabs", "# context from my ide", "# files mentioned by the user:"} {
-		if strings.Contains(lowered, prefix) {
-			return false
-		}
-	}
-	return true
-}
 
 type candidate struct {
 	grant                                      grant
@@ -101,6 +63,9 @@ func (s *Service) input(g grant, session string, body []byte, started time.Time)
 	}
 	a.thread = s.digest("thread", g.owner, g.key, g.scope, session)
 	root := gjson.ParseBytes(body)
+	if root.Get("model").Str == "codex-auto-review" || ChildTaskMetadata(root.Get("client_metadata.x-codex-turn-metadata").String()) || root.Get("client_metadata.x-openai-subagent").String() != "" || root.Get("client_metadata.x-codex-parent-thread-id").String() != "" {
+		return a, false
+	}
 	input := root.Get("input")
 	prev := root.Get("previous_response_id").Str
 	if prev != "" && len(prev) <= 255 {
@@ -111,8 +76,9 @@ func (s *Service) input(g grant, session string, body []byte, started time.Time)
 	var lastKind string
 	var lastUser gjson.Result
 	if input.Type == gjson.String {
-		text = clip(input.Str, maxText)
-		a.cut = len(input.Str) > maxText
+		plain := withoutMedia(promptText(input.Str))
+		text = clip(plain, maxText)
+		a.cut = len(plain) > maxText
 		lastKind = "human"
 	} else if input.IsArray() {
 		input.ForEach(func(_, item gjson.Result) bool {
@@ -123,7 +89,7 @@ func (s *Service) input(g grant, session string, body []byte, started time.Time)
 				ordinal++
 				lastUser = item
 				lastKind = "human"
-			case kind == "function_call_output" || kind == "custom_tool_call_output" || kind == "tool_search_output":
+			case kind == "function_call_output" || kind == "custom_tool_call_output" || kind == "tool_search_output" || kind == "computer_call_output" || kind == "local_shell_call_output" || kind == "shell_call_output" || kind == "apply_patch_call_output" || kind == "mcp_approval_response":
 				lastKind = "tool"
 			default:
 				lastKind = "other"
@@ -143,12 +109,7 @@ func (s *Service) input(g grant, session string, body []byte, started time.Time)
 		text, a.cut = textOf(lastUser, "input_text")
 		messageID = lastUser.Get("id").Str
 	}
-	// Discard IDE context that precedes the explicit request delimiter.
-	if i := strings.LastIndex(text, "## My request:"); i >= 0 {
-		text = text[i+len("## My request:"):]
-	}
-	text = strings.TrimSpace(text)
-	if explicitPrompt(text) {
+	if text != "" {
 		if messageID != "" {
 			a.match = s.digest("message-id", a.thread, messageID)
 			a.identified = !a.continuation
@@ -165,12 +126,13 @@ func (s *Service) input(g grant, session string, body []byte, started time.Time)
 // Tap observes only complete SSE data fields successfully written downstream.
 // It never holds a gin.Context or a reference to the raw request after Begin.
 type Tap struct {
-	mu                                                        sync.Mutex
-	s                                                         *Service
-	item                                                      candidate
-	line                                                      []byte
-	skip, completed, tools, commentary, final, failed, closed bool
-	delta                                                     strings.Builder
+	mu                                                     sync.Mutex
+	s                                                      *Service
+	item                                                   candidate
+	line                                                   []byte
+	skip, completed, tools, ignored, final, failed, closed bool
+	sawMessage, explicit, answerCut, deltaCut              bool
+	delta                                                  strings.Builder
 }
 
 func (t *Tap) Observe(p []byte) {
@@ -187,7 +149,8 @@ func (t *Tap) Observe(p []byte) {
 		}
 		if len(t.line)+len(part) > maxFrame {
 			t.skip = true
-			t.item.cut = true
+			// An oversized item could hide a tool or a phase change.
+			t.failed = true
 		}
 		if !t.skip {
 			t.line = append(t.line, part...)
@@ -209,73 +172,97 @@ func (t *Tap) endLine() {
 	t.line = t.line[:0]
 	t.skip = false
 }
-func (t *Tap) output(v gjson.Result) {
-	switch v.Get("type").Str {
-	case "function_call", "custom_tool_call", "tool_search_call", "computer_call":
-		t.tools = true
-	case "message":
-		if v.Get("role").Str != "assistant" {
-			return
-		}
-		if v.Get("phase").Str == "commentary" {
-			t.commentary = true
-			t.delta.Reset()
-			return
-		}
-		if text, cut := textOf(v, "output_text"); text != "" {
-			if t.item.answer != "" {
-				text = "\n" + text
-			}
-			space := maxText - len(t.item.answer)
-			t.item.answer += clip(text, space)
-			t.item.cut = t.item.cut || cut || len(text) > space
-			t.final = t.final || v.Get("phase").Str == "final_answer"
-		}
+func shortTitle(v string) string {
+	v = strings.TrimSpace(strings.SplitN(v, "\n", 2)[0])
+	r := []rune(v)
+	if len(r) > 48 {
+		v = string(r[:48]) + "…"
 	}
+	return v
 }
+func titleAAD(key int64, thread string) string {
+	return "title/" + strconv.FormatInt(key, 10) + "/" + thread
+}
+
+func assistantText(item gjson.Result) bool {
+	if item.Get("type").Str != "message" || item.Get("role").Str != "assistant" {
+		return false
+	}
+	phase := item.Get("phase").Str
+	return phase == "" || phase == "final_answer"
+}
+
+func (t *Tap) output(item gjson.Result) {
+	kind := item.Get("type").Str
+	switch kind {
+	case "function_call", "custom_tool_call", "tool_search_call", "computer_call", "local_shell_call", "shell_call", "apply_patch_call", "mcp_approval_request":
+		t.tools = true
+	}
+	if kind != "message" {
+		return
+	}
+	t.sawMessage = true
+	status := item.Get("status").Str
+	if !assistantText(item) || (status != "" && status != "completed") {
+		if !t.final {
+			t.item.answer = ""
+		}
+		return
+	}
+	final := item.Get("phase").Str == "final_answer"
+	if !final && t.final {
+		return
+	}
+	// A snapshot can repeat streamed items and include unphased progress.
+	// Keep a single final message, preserving all its text parts in order.
+	t.item.answer, t.answerCut = textOf(item, "output_text")
+	t.final = final
+}
+
 func (t *Tap) event(ev gjson.Result) {
 	switch ev.Get("type").Str {
 	case "response.output_item.added":
-		t.commentary = ev.Get("item.phase").Str == "commentary"
+		item := ev.Get("item")
+		t.ignored = !assistantText(item)
+		t.explicit = item.Get("phase").Str == "final_answer"
 		t.delta.Reset()
-	case "response.output_text.delta":
-		if t.commentary {
+		t.deltaCut = false
+	case "response.output_text.delta", "response.output_text.done":
+		if t.ignored {
 			return
 		}
 		d := ev.Get("delta").Str
-		remain := maxText - t.delta.Len()
-		if len(d) > remain {
-			t.item.cut = true
+		if ev.Get("type").Str == "response.output_text.done" {
+			if t.delta.Len() > 0 {
+				return
+			}
+			d = ev.Get("text").Str
 		}
+		remain := maxFrame - t.delta.Len()
+		t.deltaCut = t.deltaCut || len(d) > remain
 		_, _ = t.delta.WriteString(clip(d, remain))
-	case "response.output_text.done":
-		if !t.commentary && t.delta.Len() == 0 {
-			text := ev.Get("text").Str
-			_, _ = t.delta.WriteString(clip(text, maxText))
-			t.item.cut = t.item.cut || len(text) > maxText
-		}
 	case "response.output_item.done":
 		t.output(ev.Get("item"))
-	case "response.failed", "response.incomplete", "error":
+	case "response.failed", "response.incomplete", "error", "response.cancelled":
 		t.failed = true
 	case "response.completed":
+		if status := ev.Get("response.status").Str; status != "" && status != "completed" {
+			t.failed = true
+			return
+		}
 		t.completed = true
+		if ev.Get("response.output.0").Exists() && !t.explicit {
+			t.ignored = true
+		}
 		if id := ev.Get("response.id").Str; id != "" && len(id) <= 255 {
 			t.item.response = t.s.digest("response", id)
 		}
-		// A completed snapshot repeats item.done events. Prefer its ordered
-		// messages once, falling back to the streamed text when output is absent.
-		previous := t.item.answer
-		t.item.answer = ""
 		ev.Get("response.output").ForEach(func(_, item gjson.Result) bool { t.output(item); return true })
-		if t.item.answer == "" {
-			t.item.answer = previous
-		}
 	}
 }
 
-// Finish returns a small closure retaining only the bounded candidate while the
-// independent usage worker obtains the authoritative billing request identifier.
+// Only final replies can be persisted. A tool step can carry a question to
+// the next request without creating a history entry.
 func (t *Tap) Finish() func(string) {
 	if t == nil {
 		return nil
@@ -290,26 +277,29 @@ func (t *Tap) Finish() func(string) {
 	if len(t.line) > 0 {
 		t.endLine()
 	}
+	if t.failed || !t.completed {
+		return nil
+	}
 	a := t.item
-	if a.answer == "" && !t.commentary {
-		a.answer = t.delta.String()
+	if (!t.sawMessage || (t.explicit && !t.final)) && !t.ignored && !t.deltaCut {
+		plain := replyText(t.delta.String())
+		a.answer = clip(plain, maxText)
+		t.answerCut = len(plain) > maxText
+		t.final = t.explicit
 	}
 	switch {
-	case t.failed || !t.completed:
-		a.status = "partial"
 	case t.tools && !t.final:
+		if a.ungrouped {
+			return nil
+		}
 		a.answer = ""
 		a.status = "pending"
 	case a.answer == "":
-		a.status = "partial"
+		return nil
+	case a.cut || t.answerCut:
+		a.status = "truncated"
 	default:
 		a.status = "complete"
-	}
-	if a.cut {
-		a.status = "truncated"
-	}
-	if t.tools && !t.final {
-		a.answer = ""
 	}
 	s := t.s
 	return func(id string) {
@@ -320,15 +310,4 @@ func (t *Tap) Finish() func(string) {
 		job.request = strings.Clone(id)
 		s.enqueue(job)
 	}
-}
-func shortTitle(v string) string {
-	v = strings.TrimSpace(strings.SplitN(v, "\n", 2)[0])
-	r := []rune(v)
-	if len(r) > 48 {
-		v = string(r[:48]) + "…"
-	}
-	return v
-}
-func titleAAD(key int64, thread string) string {
-	return "title/" + strconv.FormatInt(key, 10) + "/" + thread
 }

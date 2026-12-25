@@ -151,7 +151,14 @@ async function open(row: HistoryItem, page = 1, all = false) {
   try {
     const data = await historyApi.search(params, job.signal)
     if (job.signal.aborted) return
-    data.items.reverse()
+    // Older servers may still return intermediate tool steps during a rolling update.
+    data.items = data.items
+      .filter(
+        (item) =>
+          item.status === 'unavailable' ||
+          (['complete', 'truncated'].includes(item.status) && item.prompt && item.answer)
+      )
+      .reverse()
     detail.value = data
     if (data.items.length) {
       const nextExpiry = Math.min(...data.items.map((i) => Date.parse(i.expires))) - Date.now()
@@ -495,7 +502,7 @@ onUnmounted(() => {
                     <h3 class="mb-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                       {{ t('history.reply') }}
                     </h3>
-                    <p class="text-body">{{ item.answer || t('history.noReply') }}</p>
+                    <p class="text-body">{{ item.answer }}</p>
                   </div>
                   <p class="muted text-right">
                     {{ t('history.expires', { time: format(item.expires) }) }}

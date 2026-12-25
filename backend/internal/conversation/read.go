@@ -137,7 +137,7 @@ const matching = `WITH events AS (
  string_agg(DISTINCT e.model,', ') AS models,t.created_at,t.status,t.renamed
  FROM events e JOIN LATERAL (
  SELECT id,thread_id,created_at,status,custom_title IS NOT NULL AS renamed FROM conversation_turns
- WHERE id=e.turn_id AND api_key_id=$1 AND ($3::bigint=0 OR scope=$3) AND expires_at>now()
+ WHERE id=e.turn_id AND status IN ('complete','truncated') AND api_key_id=$1 AND ($3::bigint=0 OR scope=$3) AND expires_at>now()
  AND ($7='' OR thread_id=$7) AND ($8::text[] IS NULL OR thread_id=ANY($8)) LIMIT 1
  ) t ON true
  GROUP BY t.id,t.thread_id,t.created_at,t.status,t.renamed

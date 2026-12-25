@@ -71,7 +71,7 @@ func stream(answer string) string {
 	v, _ := json.Marshal(answer)
 	return fmt.Sprintf(`data: {"type":"response.output_text.delta","delta":%s}
 
-data: {"type":"response.completed","response":{"id":"resp_end"}}
+data: {"type":"response.completed","response":{}}
 
 `, v)
 }
@@ -119,11 +119,13 @@ func TestCaptureBoundaries(t *testing.T) {
 	require.Empty(t, b.prompt)
 	require.Equal(t, "答复", b.answer)
 	require.True(t, b.continuation)
-	c := collect(t, s, 11, "", question, `data: {"type":"response.output_text.delta","delta":"片段"}`, "partial")
-	require.Equal(t, "partial", c.status)
-	require.True(t, c.ungrouped)
+	c := s.Begin(1, 11, "", []byte(question), time.Now())
+	require.NotNil(t, c)
+	c.Observe([]byte(`data: {"type":"response.output_text.delta","delta":"片段"}`))
+	require.Nil(t, c.Finish())
+	require.True(t, c.item.ungrouped)
 	d := collect(t, s, 11, "", question, stream(strings.Repeat("问", 12000)), "cut")
-	require.NotEqual(t, c.thread, d.thread)
+	require.NotEqual(t, c.item.thread, d.thread)
 	require.Equal(t, "truncated", d.status)
 	require.LessOrEqual(t, len(d.answer), maxText)
 	require.True(t, utf8.ValidString(d.answer))
@@ -174,12 +176,12 @@ func TestQueueGuardAndPrivateText(t *testing.T) {
 	require.Nil(t, (*Service)(nil).Begin(0, 0, "", nil, time.Now()))
 	require.Nil(t, (*Tap)(nil).Finish())
 }
-func TestSnapshotReplacesStreamingItemsOnce(t *testing.T) {
+func TestSnapshotOnlyKeepsLastUnphasedMessage(t *testing.T) {
 	s, _ := sandbox(t)
 	a := collect(t, s, 11, "a", question, `data: {"type":"response.output_item.done","item":{"type":"message","role":"assistant","content":"first"}}
 data: {"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":"first"},{"type":"message","role":"assistant","content":"second"}]}}
 `, "two-parts")
-	require.Equal(t, "first\nsecond", a.answer)
+	require.Equal(t, "second", a.answer)
 }
 func TestFilterBoundaries(t *testing.T) {
 	f := Filter{Key: 1, From: "2026-12-01", To: "2026-12-31", Page: 1}

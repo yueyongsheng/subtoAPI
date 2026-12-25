@@ -1,6 +1,6 @@
 export default {
   title: 'Conversation history',
-  description: 'Review authorized streaming Codex conversations by key.',
+  description: 'Review your text questions and final AI answers by key.',
   pilot: 'History pilot',
   adminNotice:
     'Select a key and confirm prior authorization to start recording. Otherwise the owner can opt in with one click. Deselecting a key stops recording and revokes access to it.',
@@ -59,7 +59,7 @@ export default {
   requests: 'Linked requests',
   cost: 'Linked cost',
   other: 'Other usage',
-  info: 'Viewing history uses no model tokens. Only successfully archived text after opt-in appears here. Usage records are authoritative.',
+  info: 'Viewing history uses no model tokens. Only questions and final text answers appear here. Images and tool activity are excluded. Usage records are authoritative.',
   openUsage: 'Usage records',
   missing: 'No matching conversations',
   empty: 'Try another date or key. Earlier conversations cannot be imported.',
@@ -88,7 +88,7 @@ export default {
   near: 'Near the limit. Contact the administrator to adjust the quota.',
   full: 'Quota reached. Archiving paused. Model requests and billing are unaffected.',
   notice:
-    'Only new text questions and visible replies sent over streaming Codex HTTP are kept for {n} days. Redaction is imperfect. Avoid sensitive content. Contact an administrator for early deletion.',
+    'New text questions and final answers from streaming Codex HTTP are kept for {n} days. Images, attachments, reasoning and tool activity are excluded. Redaction is imperfect. Avoid sensitive content. Contact an administrator for early deletion.',
   shared: 'Website user #{id} has read-only access.',
   exclusive: 'Only the account owner can view these records.',
   consent:

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 const mib = 1 << 20
@@ -60,6 +62,7 @@ type issue struct {
 	at    time.Time
 }
 type Service struct {
+	chains            chainCache
 	recent            sync.Map // key ID -> issue; no user text, errors or object names
 	db                *sql.DB
 	closeDB           func() error
@@ -185,7 +188,10 @@ func (s *Service) refresh() {
 		return true
 	})
 	state := &snapshot{grants: make(map[int64]grant), members: make(map[int64]bool), at: time.Now()}
-	defer func() { s.policy.Store(state) }()
+	defer func() {
+		s.policy.Store(state)
+		s.chains.prune(state)
+	}()
 	state.disk, state.blocked = s.guard.sample(s.disk())
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -312,7 +318,7 @@ type rowQuery interface {
 }
 
 // Check before sending data outside the host and again under an account-wide quota lock.
-func (s *Service) verify(ctx context.Context, q rowQuery, a candidate, bytes int64, locked bool) error {
+func (s *Service) verify(ctx context.Context, q rowQuery, a candidate, requests []string, bytes int64, locked bool) error {
 	g := a.grant
 	p := s.policy.Load()
 	if p == nil || p.blocked != "" || time.Since(p.at) > time.Minute || p.grants[g.key] != g {
@@ -328,14 +334,16 @@ func (s *Service) verify(ctx context.Context, q rowQuery, a candidate, bytes int
 	query := `SELECT a.quota_mib::bigint*1048576,k.quota_mib::bigint*1048576
  FROM conversation_accounts a JOIN conversation_keys k ON a.user_id=k.user_id JOIN api_keys p ON p.id=k.api_key_id AND p.user_id=k.user_id JOIN users u ON u.id=k.user_id
  WHERE a.user_id=$1 AND a.enabled AND k.api_key_id=$2 AND k.generation=$3 AND k.scope=$4 AND k.allowed AND k.recording AND k.consent_at<=$5 AND k.consent_version IN ($6,$10,$11)
- AND p.deleted_at IS NULL AND p.status='active' AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS (SELECT 1 FROM conversation_requests WHERE api_key_id=$2 AND request_id=$7)
+ AND p.deleted_at IS NULL AND p.status='active' AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS (SELECT 1 FROM conversation_requests WHERE api_key_id=$2 AND request_id=ANY($7::text[]))
+ AND ($12='' OR NOT EXISTS (SELECT 1 FROM conversation_requests r JOIN conversation_turns t ON t.id=r.turn_id
+   WHERE r.api_key_id=$2 AND r.response_ref=$12 AND t.thread_id=$13 AND t.match_id=$8))
  AND NOT EXISTS (SELECT 1 FROM conversation_deleted_messages WHERE api_key_id=$2 AND match_id=$8 AND expires_at>now())
  AND (NOT $9 OR NOT EXISTS (SELECT 1 FROM conversation_turns WHERE api_key_id=$2 AND match_id=$8))`
 	if locked {
 		query += " FOR UPDATE OF k"
 	}
 	err := q.QueryRowContext(ctx, query,
-		g.owner, g.key, g.generation, g.scope, a.started, noticeVersion, a.request, a.match, a.identified, legacyNoticeVersion, adminNoticeVersion).Scan(&total, &key)
+		g.owner, g.key, g.generation, g.scope, a.started, noticeVersion, pq.Array(requests), a.match, a.identified, legacyNoticeVersion, adminNoticeVersion, a.response, a.thread).Scan(&total, &key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
 	}
@@ -355,75 +363,54 @@ func (s *Service) verify(ctx context.Context, q rowQuery, a candidate, bytes int
 }
 func (s *Service) store(ctx context.Context, a candidate) error {
 	g := a.grant
-	var payload []byte
-	var err error
-	var title []byte
-	if a.prompt != "" || a.answer != "" {
-		value := record{clip(redact(a.prompt), maxText), clip(redact(a.answer), maxText)}
-		payload, err = json.Marshal(value)
-		if err != nil {
-			return err
-		}
-		if !a.continuation {
-			title = s.seal(titleAAD(g.key, a.thread), []byte(shortTitle(value.Prompt)))
-		}
+	if p := s.policy.Load(); p == nil || p.blocked != "" || p.grants[g.key] != g || time.Since(p.at) > time.Minute {
+		return ErrDenied
 	}
-	// Count encrypted payload plus a fixed metadata allowance per request. No cost writes.
-	size := int64(256 + len(a.request) + len(title))
-	if len(payload) > 0 {
-		size += int64(len(payload) + s.cipher.Overhead())
-	}
-	if err = s.verify(ctx, s.db, a, size, false); err != nil {
+	requests, err := s.join(&a)
+	if err != nil || len(requests) == 0 {
 		return err
 	}
-	var turnID int64
-	if a.continuation {
-		// Match only a single pending turn in this same session. Never match by time alone.
-		err = s.db.QueryRowContext(ctx, `SELECT CASE WHEN count(*)=1 THEN min(id) ELSE 0 END FROM conversation_turns t WHERE api_key_id=$1 AND thread_id=$2 AND scope=$3 AND status='pending' AND expires_at>now()
- AND (CASE WHEN $4<>'' THEN EXISTS (SELECT 1 FROM conversation_requests r WHERE r.turn_id=t.id AND r.response_ref=$4) ELSE t.match_id=$5 AND $5<>'' END)`, g.key, a.thread, g.scope, a.previous, a.match).Scan(&turnID)
-		if err != nil {
-			return err
-		}
-		if turnID == 0 {
-			return ErrDenied
-		}
+	if (a.status != "complete" && a.status != "truncated") || a.prompt == "" || a.answer == "" {
+		return ErrDenied
 	}
-	var obj string
-	var leasedAt time.Time
-	if len(payload) > 0 {
-		obj, leasedAt, err = s.upload(ctx, g, payload)
-		if err != nil {
-			return err
-		}
+	value := record{clip(redact(a.prompt), maxText), clip(redact(a.answer), maxText)}
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	title := s.seal(titleAAD(g.key, a.thread), []byte(shortTitle(value.Prompt)))
+	size := int64(len(title) + len(payload) + s.cipher.Overhead())
+	for _, id := range requests {
+		size += int64(256 + len(id))
+	}
+	if err = s.verify(ctx, s.db, a, requests, size, false); err != nil {
+		return err
+	}
+	obj, leasedAt, err := s.upload(ctx, g, payload)
+	if err != nil {
+		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = s.verify(ctx, tx, a, size, true); err != nil {
+	if err = s.verify(ctx, tx, a, requests, size, true); err != nil {
 		return err
 	}
-	if !a.continuation {
-		if obj == "" {
-			return ErrDenied
-		}
-		err = tx.QueryRowContext(ctx, `INSERT INTO conversation_turns(api_key_id,scope,thread_id,match_id,prompt_object,title,status,ungrouped,size_bytes,created_at,expires_at,custom_title)
-  VALUES($1,$2,$3::varchar,$4,$5,$6,$7,$8,$9,$10::timestamptz,$11::timestamptz,
- (SELECT custom_title FROM conversation_turns WHERE api_key_id=$1 AND thread_id=$3 AND expires_at>now() AND custom_title IS NOT NULL ORDER BY id DESC LIMIT 1)) RETURNING id`, g.key, g.scope, a.thread, a.match, obj, title, a.status, a.ungrouped, size, leasedAt, leasedAt.Add(time.Duration(g.days)*24*time.Hour)).Scan(&turnID)
-	} else {
-		err = tx.QueryRowContext(ctx, `UPDATE conversation_turns SET reply_object=NULLIF($1,''),status=$2,size_bytes=size_bytes+$3 WHERE id=$4 AND status='pending' AND expires_at>now() RETURNING id`, obj, a.status, size, turnID).Scan(&turnID)
-	}
+	var turnID int64
+	err = tx.QueryRowContext(ctx, `INSERT INTO conversation_turns(api_key_id,scope,thread_id,match_id,prompt_object,title,status,ungrouped,size_bytes,created_at,expires_at,custom_title)
+ VALUES($1,$2,$3::varchar,$4,$5,$6,$7,$8,$9,$10::timestamptz,$11::timestamptz,
+ (SELECT custom_title FROM conversation_turns WHERE api_key_id=$1 AND thread_id=$3 AND expires_at>now() AND custom_title IS NOT NULL AND prompt_object LIKE 'history/v1/%/qa/%' ORDER BY id DESC LIMIT 1)) RETURNING id`, g.key, g.scope, a.thread, a.match, obj, title, a.status, a.ungrouped, size, leasedAt, leasedAt.Add(time.Duration(g.days)*24*time.Hour)).Scan(&turnID)
 	if err != nil {
 		return err
 	}
-	if obj != "" {
-		var linked int64
-		if err = tx.QueryRowContext(ctx, `UPDATE conversation_objects SET turn_id=$2,purge_after=now() WHERE object_name=$1 AND turn_id IS NULL RETURNING turn_id`, obj, turnID).Scan(&linked); err != nil {
-			return err
-		}
+	var linked int64
+	if err = tx.QueryRowContext(ctx, `UPDATE conversation_objects SET turn_id=$2,purge_after=now() WHERE object_name=$1 AND turn_id IS NULL RETURNING turn_id`, obj, turnID).Scan(&linked); err != nil {
+		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_requests(api_key_id,request_id,turn_id,response_ref) VALUES($1,$2,$3,NULLIF($4,''))`, g.key, a.request, turnID, a.response)
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_requests(api_key_id,request_id,turn_id,response_ref)
+ SELECT $1,id,$3,CASE WHEN id=$4 THEN NULLIF($5,'') END FROM unnest($2::text[]) AS requests(id)`, g.key, pq.Array(requests), turnID, a.request, a.response)
 	if err != nil {
 		return err
 	}

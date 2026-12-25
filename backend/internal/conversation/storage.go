@@ -177,7 +177,7 @@ func (s *Service) open(aad string, data []byte) ([]byte, error) {
 	return s.cipher.Open(nil, nil, data, []byte(aad))
 }
 func (s *Service) upload(ctx context.Context, grant grant, plain []byte) (string, time.Time, error) {
-	name := fmt.Sprintf("history/v1/%dd/%s/%s/%s", grant.days, s.digest("owner", grant.owner)[:20], s.digest("key", grant.key)[:20], uuid.NewString())
+	name := fmt.Sprintf("history/v1/%dd/qa/%s/%s/%s", grant.days, s.digest("owner", grant.owner)[:20], s.digest("key", grant.key)[:20], uuid.NewString())
 	data := s.seal(name, plain)
 	if len(data) > maxObject {
 		return "", time.Time{}, errUnavailable

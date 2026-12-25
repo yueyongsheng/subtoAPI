@@ -77,6 +77,28 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 describe('Conversation history', () => {
+  it('shows a single text pair and skips incomplete steps from an older server', async () => {
+    const data = page(11, true)
+    for (const status of ['pending', 'partial', 'complete']) {
+      data.items.push({
+        ...data.items[0],
+        id: 100 + data.items.length,
+        status,
+        prompt: 'intermediate step',
+        answer: status === 'complete' ? '' : 'tool progress'
+      })
+    }
+    api.search.mockResolvedValueOnce(page(11, false)).mockResolvedValueOnce(data)
+    view = render()
+    await flushPromises()
+    expect(view.findAll('article')).toHaveLength(1)
+    expect(view.text()).toContain('最终文字答复')
+    expect(view.text()).toContain('question 11')
+    expect(view.text()).not.toContain('intermediate step')
+    expect(view.text()).not.toContain(history.pending)
+    expect(view.text()).not.toContain(history.noReply)
+  })
+
   it('requests one key and date, displays text safely, and offers one-click consent', async () => {
     view = render()
     await flushPromises()

@@ -44,6 +44,9 @@ func (h *OpenAIGatewayHandler) beginHistory(c *gin.Context, owner, key int64, bo
 	if h.history == nil || !h.history.Member(owner) || c.Request.URL.Path != "/v1/responses" || !openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) {
 		return nil
 	}
+	if c.GetHeader("x-openai-subagent") != "" || c.GetHeader("x-codex-parent-thread-id") != "" || conversation.ChildTaskMetadata(c.GetHeader("x-codex-turn-metadata")) {
+		return nil
+	}
 	return h.history.Begin(owner, key, service.ExtractClientSessionID(c), body, started)
 }
 
