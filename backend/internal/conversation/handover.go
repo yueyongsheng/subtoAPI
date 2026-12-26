@@ -51,9 +51,11 @@ func (s *Service) loadHandovers(root string) {
 	s.handovers = entries
 }
 
-func (s *Service) resume(ctx context.Context, a candidate) error {
-	if !a.stable || !a.identified || a.ungrouped || !a.continuation || a.opening != nil || a.match == "" || a.request == "" || a.prompt != "" {
-		return ErrDenied
+// Check the proof on input to reject any repeated prompt, then again before
+// the first durable write. Only a fresh, billed step can create the record.
+func (s *Service) handoverStart(a candidate) (time.Time, bool) {
+	if !a.stable || !a.identified || a.ungrouped || a.match == "" {
+		return time.Time{}, false
 	}
 	g := a.grant
 	now := time.Now()
@@ -66,23 +68,34 @@ func (s *Service) resume(ctx context.Context, a candidate) error {
 		if !hmac.Equal([]byte(h.Proof), []byte(want)) {
 			continue
 		}
-		// Recheck consent against the original start under the usual write lock.
-		// Never reconstruct the question from a historical user message in input.
-		a.started = first
-		a.missingPrompt = true
-		switch a.status {
-		case "pending":
-			a.status = "running"
-			a.answer = ""
-			a.cut = false
-		case "complete", "truncated":
-			if a.answer == "" {
-				return ErrDenied
-			}
-		default:
+		return first, true
+	}
+	return time.Time{}, false
+}
+
+func (s *Service) resume(ctx context.Context, a candidate) error {
+	if !a.continuation || a.opening != nil || a.request == "" || a.prompt != "" {
+		return ErrDenied
+	}
+	first, ok := s.handoverStart(a)
+	if !ok {
+		return ErrDenied
+	}
+	// Recheck consent against the original start under the usual write lock.
+	// Never reconstruct the question from a historical user message in input.
+	a.started = first
+	a.missingPrompt = true
+	switch a.status {
+	case "pending":
+		a.status = "running"
+		a.answer = ""
+		a.cut = false
+	case "complete", "truncated":
+		if a.answer == "" {
 			return ErrDenied
 		}
-		return s.insert(ctx, a, []string{a.request})
+	default:
+		return ErrDenied
 	}
-	return ErrDenied
+	return s.insert(ctx, a, []string{a.request})
 }

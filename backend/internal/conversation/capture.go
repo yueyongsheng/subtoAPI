@@ -114,6 +114,18 @@ func (s *Service) input(g grant, session, metadata string, body []byte, started 
 			return true
 		})
 	}
+	// Stable transport identity is independent of the last input item. Codex
+	// can end a step with a developer message, an automatic notification or
+	// a compacted context. Never recover a prompt by walking back through it.
+	if turn != "" && !a.ungrouped {
+		a.match = s.digest("codex-turn", a.thread, turn)
+		a.stable, a.identified = true, true
+		if _, attested := s.handoverStart(a); attested || lastKind != "human" {
+			a.cut = false
+			a.continuation = true
+			return a, true
+		}
+	}
 	if lastKind == "tool" {
 		a.continuation = true
 		if a.ungrouped {
@@ -129,20 +141,23 @@ func (s *Service) input(g grant, session, metadata string, body []byte, started 
 		messageID = lastUser.Get("id").Str
 	}
 	if text != "" {
-		if messageID != "" {
-			a.match = s.digest("message-id", a.thread, messageID)
-			a.identified = !a.continuation
-		} else {
-			a.match = s.digest("message", a.thread, ordinal, text)
+		if !a.stable {
+			if messageID != "" {
+				a.match = s.digest("message-id", a.thread, messageID)
+				a.identified = !a.continuation
+			} else {
+				a.match = s.digest("message", a.thread, ordinal, text)
+			}
 		}
 		if !a.continuation {
 			a.prompt = strings.Clone(text)
 		}
-	}
-	if turn != "" && !a.ungrouped {
-		a.match = s.digest("codex-turn", a.thread, turn)
-		a.stable = true
-		a.identified = true
+	} else if a.stable && (a.previous != "" || input.Type == gjson.String || input.Get("1").Exists() ||
+		lastUser.Get("content").Type == gjson.String || lastUser.Get(`content.#(type=="input_text")`).Exists()) {
+		// A filtered wrapper can continue only an existing or explicitly attested
+		// main turn. A standalone image still creates no history.
+		a.continuation = true
+		a.cut = false
 	}
 	ok := a.prompt != "" || (a.continuation && (a.previous != "" || a.match != ""))
 	if !ok {
@@ -319,7 +334,9 @@ func (t *Tap) Finish() func(string) {
 		t.final = t.explicit
 	}
 	switch {
-	case t.tools && !t.final:
+	case (t.tools && !t.final) || (a.stable && a.continuation && a.answer == "" && !t.final):
+		// A completed context-only step can be accounted for without persisting
+		// its notifications, tool results, progress text or any intermediate data.
 		if a.ungrouped {
 			return nil
 		}
