@@ -38,7 +38,7 @@ func (s *Service) lookupTurn(ctx context.Context, a candidate) (activeTurn, erro
  AND CASE WHEN $6::bigint>0 THEN t.id=$6
           WHEN $7::boolean OR $8='' THEN t.match_id=$9
           ELSE EXISTS (SELECT 1 FROM conversation_requests r WHERE r.turn_id=t.id AND r.api_key_id=$1 AND r.response_ref=$8) END
- LIMIT 2`, g.key, g.scope, a.thread, g.owner, g.generation, id, a.stable, a.previous, a.match, a.continuation)
+ LIMIT 2`, g.key, g.scope, a.thread, g.owner, g.generation, id, a.stable, a.previous, a.match, a.continuation || a.status == "usage")
 	if err != nil {
 		return row, err
 	}
@@ -66,6 +66,9 @@ func (s *Service) lookupTurn(ctx context.Context, a candidate) (activeTurn, erro
 func (s *Service) advance(ctx context.Context, a candidate) error {
 	t, err := s.lookupTurn(ctx, a)
 	if errors.Is(err, errNoOpening) {
+		if a.status == "usage" {
+			return ErrDenied
+		}
 		return s.resume(ctx, a)
 	}
 	if err != nil {
@@ -82,6 +85,11 @@ func (s *Service) advance(ctx context.Context, a candidate) error {
 	status := t.status
 	var replacement string
 	switch a.status {
+	case "usage":
+		// Preserve the current state even if the billing callback races Close.
+		if !a.stable || a.request == "" || a.answer != "" {
+			return ErrDenied
+		}
 	case "pending":
 		if status == "interrupted" {
 			status = "running"

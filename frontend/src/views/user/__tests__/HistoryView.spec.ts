@@ -80,12 +80,12 @@ describe('Conversation history', () => {
   it('shows real unlinked activity and refreshes an empty day into a resumed turn', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      const key = { ...keys[0], recording: true }
+      const key = { ...keys[0], recording: true, consented_at: '2026-12-26T14:35:13Z' }
       api.settings.mockResolvedValue({ ...policy, keys: [key] })
       const now = new Date().toISOString()
       const initial = {
         total: 0, items: [], requests: 0, turns: 0, cost: 0, other_cost: 3,
-        unlinked_requests: 27, last_request_at: now,
+        unlinked_requests: 27, before_recording_requests: 24, last_request_at: now,
         diagnostic: { reason: 'unmatched', at: now, child_at: now }
       }
       api.search.mockResolvedValueOnce(initial).mockImplementation(async (f: HistoryFilter) => {
@@ -98,6 +98,9 @@ describe('Conversation history', () => {
       view = render()
       await flushPromises()
       expect(view.text()).toContain('27 次请求未关联')
+      expect(view.text()).toContain('本次开启记录前 24 次')
+      expect(view.text()).toContain('开启后 3 次')
+      expect(view.text()).toContain('2026-12-26 22:35:13')
       expect(view.text()).toContain('未匹配到已保存的提问')
       expect(view.text()).not.toContain(history.empty)
       expect(view.find('article').exists()).toBe(false)

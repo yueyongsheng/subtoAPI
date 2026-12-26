@@ -1082,6 +1082,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					defer func() {
 						c.Writer = original
 						queueHistory = historyTap.Finish()
+						if queueHistory == nil {
+							queueHistory = history.UsageOnly()
+						}
 					}()
 					c.Writer = &historyWriter{ResponseWriter: original, tap: historyTap}
 				}

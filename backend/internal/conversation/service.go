@@ -79,6 +79,7 @@ type Service struct {
 	slots, readers    chan struct{}
 	aggregating       chan struct{}
 	nextQuery         time.Time // guarded by aggregating
+	largeFrames       atomic.Int64
 	queued, parsing   atomic.Int64
 	dropped, failures atomic.Int64
 	lastFailure       atomic.Int64

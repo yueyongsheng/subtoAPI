@@ -74,6 +74,7 @@ export interface HistoryPage {
   cost: number
   other_cost?: number
   unlinked_requests?: number
+  before_recording_requests?: number
   last_request_at?: string
   diagnostic?: HistoryDiagnostic
 }

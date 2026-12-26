@@ -60,6 +60,7 @@ export default {
   info: '先显示文字提问，再补上 AI 最终文字答复。子任务、图片和执行过程不归档。查历史不消耗模型 Token，费用以使用记录为准。',
   openUsage: '使用记录',
   unlinked: '{n} 次请求未关联到问答',
+  recordingWindow: '本次开启记录前 {before} 次，开启后 {after} 次。记录从 {time}（北京时间）开始，之前的请求不会补录。',
   lastUse: '最近请求 {time}（北京时间）',
   noArchivedText: '所选时间内有用量，暂时没有可显示的问答。子任务和无法确认所属轮次的请求会单独计入用量。',
   autoCheck: '此页每 30 秒自动检查一次新记录。',

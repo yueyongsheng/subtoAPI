@@ -50,15 +50,16 @@ type Row struct {
 	Cost          float64   `json:"cost"`
 }
 type Page struct {
-	Unlinked    int         `json:"unlinked_requests,omitempty"`
-	LastRequest *time.Time  `json:"last_request_at,omitempty"`
-	Diagnostic  *Diagnostic `json:"diagnostic,omitempty"`
-	Items       []Row       `json:"items"`
-	Total       int         `json:"total"`
-	Cost        float64     `json:"cost"`
-	Requests    int         `json:"requests"`
-	Turns       int         `json:"turns"`
-	Other       *float64    `json:"other_cost,omitempty"`
+	BeforeRecording int         `json:"before_recording_requests,omitempty"`
+	Unlinked        int         `json:"unlinked_requests,omitempty"`
+	LastRequest     *time.Time  `json:"last_request_at,omitempty"`
+	Diagnostic      *Diagnostic `json:"diagnostic,omitempty"`
+	Items           []Row       `json:"items"`
+	Total           int         `json:"total"`
+	Cost            float64     `json:"cost"`
+	Requests        int         `json:"requests"`
+	Turns           int         `json:"turns"`
+	Other           *float64    `json:"other_cost,omitempty"`
 }
 
 func (f Filter) bounds() (time.Time, time.Time, error) {
@@ -345,13 +346,19 @@ func (s *Service) Search(ctx context.Context, user int64, f Filter) (Page, error
 	} else if user == access.owner && term == "" {
 		var total float64
 		var n int
-		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(sum(actual_cost),0), count(*), max(created_at) FROM usage_logs WHERE api_key_id=$1 AND user_id=$2 AND created_at>=$3 AND created_at<$4 AND ($5='' OR COALESCE(NULLIF(requested_model,''),model)=$5)`, f.Key, user, from, to, args[5]).Scan(&total, &n, &page.LastRequest)
+		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(sum(actual_cost),0), count(*), max(created_at),
+ count(*) FILTER (WHERE created_at < (SELECT consent_at FROM conversation_keys WHERE api_key_id=$1 AND user_id=$2 AND recording)
+ AND NOT EXISTS (SELECT 1 FROM conversation_requests r JOIN conversation_turns t ON t.id=r.turn_id
+ WHERE r.api_key_id=$1 AND r.request_id=u.request_id AND t.api_key_id=$1 AND t.expires_at>now()
+ AND t.status IN ('complete','truncated','running','running_cut','interrupted')))
+ FROM usage_logs u WHERE api_key_id=$1 AND user_id=$2 AND created_at>=$3 AND created_at<$4 AND ($5='' OR COALESCE(NULLIF(requested_model,''),model)=$5)`, f.Key, user, from, to, args[5]).Scan(&total, &n, &page.LastRequest, &page.BeforeRecording)
 		if err != nil {
 			return Page{}, err
 		}
 		other := max(0, total-page.Cost)
 		page.Other = &other
 		page.Unlinked = max(0, n-page.Requests)
+		page.BeforeRecording = min(page.BeforeRecording, page.Unlinked)
 		if args[5] == "" {
 			page.Diagnostic = s.diagnostic(f.Key, access.scope, access.generation, from, to)
 		}

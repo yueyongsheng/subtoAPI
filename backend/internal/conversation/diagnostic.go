@@ -64,6 +64,8 @@ func (s *Service) diagnostic(key, scope, generation int64, from, to time.Time) *
 
 func (s *Service) noteResult(a candidate, err error) {
 	switch {
+	case err == nil && a.status == "usage":
+		return // A receipt does not describe the state of the conversation.
 	case errors.Is(err, errQuota):
 		s.note(a.grant, "quota")
 	case errors.Is(err, ErrDenied):

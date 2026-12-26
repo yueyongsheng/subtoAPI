@@ -62,6 +62,7 @@ export default {
   info: 'Questions appear first, followed by the final text answer. Images, subtasks and tool steps are excluded. Viewing history uses no model tokens. See usage records for billing.',
   openUsage: 'Usage records',
   unlinked: '{n} requests without a linked turn',
+  recordingWindow: '{before} unlinked requests before recording started and {after} since then. Recording started at {time} (UTC+8). Earlier requests are not backfilled.',
   lastUse: 'Last request {time} (UTC+8)',
   noArchivedText: 'There is usage but no saved conversation in this period. Subtasks and requests without a verified turn still count toward usage.',
   autoCheck: 'This page checks for new history every 30 seconds.',

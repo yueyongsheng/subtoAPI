@@ -46,8 +46,9 @@ const error = ref('')
 const modal = ref<'' | 'rename' | 'settings'>('')
 const name = ref('')
 const money = (n: number) => '$' + n.toFixed(8).replace(/0{1,6}$/, '')
-const format = (value: string) =>
-  new Date(value).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 16)
+const formatSecond = (value: string) =>
+  new Date(value).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' })
+const format = (value: string) => formatSecond(value).slice(0, 16)
 const mib = (v: number) => (v / 1048576).toFixed(2)
 const percent = (v: { used_bytes: number; quota_mib: number }) =>
   (100 * v.used_bytes) / 1048576 / v.quota_mib
@@ -500,8 +501,17 @@ onUnmounted(() => {
             <h3 class="font-semibold">{{ t('history.unlinked', { n: list.unlinked_requests }) }}</h3>
             <span class="muted">{{ t('history.lastUse', { time: format(list.last_request_at) }) }}</span>
           </div>
+          <p v-if="key.recording && key.consented_at && list.before_recording_requests" class="muted">
+            {{
+              t('history.recordingWindow', {
+                time: formatSecond(key.consented_at),
+                before: list.before_recording_requests,
+                after: list.unlinked_requests - list.before_recording_requests
+              })
+            }}
+          </p>
           <HistoryDiagnostic v-if="list.diagnostic" :value="list.diagnostic" />
-          <p v-if="!list.total" class="muted">{{ t('history.noArchivedText') }}</p>
+          <p v-if="!list.total && list.before_recording_requests !== list.unlinked_requests" class="muted">{{ t('history.noArchivedText') }}</p>
           <p v-if="watchEmpty()" class="muted">{{ t('history.autoCheck') }}</p>
         </section>
         <div v-else-if="list && !list.total" class="card p-10 text-center">

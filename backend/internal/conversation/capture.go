@@ -14,10 +14,12 @@ import (
 )
 
 const (
-	maxText   = 32 << 10 // Independently bound each half of a 64 KiB turn.
-	maxFrame  = 192 << 10
-	maxObject = 6*maxText*2 + 512
-	maxInput  = 8 << 20
+	maxText            = 32 << 10  // Independently bound each half of a 64 KiB turn.
+	maxFrame           = 192 << 10 // Normal line buffer and text processing limit.
+	maxEnvelope        = 1 << 20   // Bound transient parsing separately from stored text.
+	largeEnvelopeSlots = 4
+	maxObject          = 6*maxText*2 + 512
+	maxInput           = 8 << 20
 )
 
 var privateText = []*regexp.Regexp{
@@ -202,6 +204,7 @@ type Tap struct {
 	s                                                      *Service
 	item                                                   candidate
 	line                                                   []byte
+	large                                                  bool
 	skip, completed, tools, ignored, final, failed, closed bool
 	sawMessage, explicit, answerCut, deltaCut              bool
 	delta                                                  strings.Builder
@@ -219,7 +222,8 @@ func (t *Tap) Observe(p []byte) {
 		if i >= 0 {
 			part = p[:i]
 		}
-		if len(t.line)+len(part) > maxFrame {
+		if !t.skip && (len(part) > maxEnvelope-len(t.line) ||
+			(len(t.line)+len(part) > maxFrame && !t.reserveLarge())) {
 			t.skip = true
 			// An oversized item could hide a tool or a phase change.
 			t.failed = true
@@ -234,6 +238,24 @@ func (t *Tap) Observe(p []byte) {
 		p = p[i+1:]
 	}
 }
+
+// Large tool schemas and encrypted reasoning can share a terminal frame with
+// a short final message. Reserve only while consuming that line. Never wait on
+// other streams and never raise the prompt, delta or persisted object limits.
+func (t *Tap) reserveLarge() bool {
+	if t.large {
+		return true
+	}
+	if t.s.largeFrames.Add(1) > largeEnvelopeSlots {
+		t.s.largeFrames.Add(-1)
+		return false
+	}
+	t.large = true
+	buf := make([]byte, len(t.line), maxEnvelope)
+	copy(buf, t.line)
+	t.line = buf
+	return true
+}
 func (t *Tap) endLine() {
 	if !t.skip && bytes.HasPrefix(t.line, []byte("data:")) {
 		data := bytes.TrimSpace(t.line[5:])
@@ -241,7 +263,13 @@ func (t *Tap) endLine() {
 			t.event(gjson.ParseBytes(data))
 		}
 	}
-	t.line = t.line[:0]
+	if t.large {
+		t.line = nil
+		t.large = false
+		t.s.largeFrames.Add(-1)
+	} else {
+		t.line = t.line[:0]
+	}
 	t.skip = false
 }
 func shortTitle(v string) string {

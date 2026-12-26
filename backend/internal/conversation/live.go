@@ -1,6 +1,9 @@
 package conversation
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Exchange spans all upstream attempts for a single HTTP request. Only the
 // first attempt publishes a question. Each attempt has its own SSE parser.
@@ -53,4 +56,25 @@ func (x *Exchange) Close() {
 		x.s.enqueue(a)
 	}
 	x.s = nil
+}
+
+// UsageOnly links a billed attempt whose delivered stream could not establish
+// a final answer. It cannot create a turn, save a fragment or mark it complete.
+// Capture the immutable grant and identity before Close releases the exchange.
+func (x *Exchange) UsageOnly() func(string) {
+	if x == nil || x.s == nil || !x.item.stable || x.item.ungrouped || x.settled {
+		return nil
+	}
+	s := x.s
+	a := x.item
+	a.prompt, a.answer, a.response = "", "", ""
+	a.status = "usage"
+	return func(id string) {
+		if id == "" || len(id) > 512 {
+			return
+		}
+		job := a
+		job.request = strings.Clone(id)
+		s.enqueue(job)
+	}
 }
