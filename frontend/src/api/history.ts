@@ -55,6 +55,7 @@ export interface HistoryItem {
   ungrouped: boolean
   turns: number
   requests: number
+  open_turns?: number
   pending: number
   cost: number
 }

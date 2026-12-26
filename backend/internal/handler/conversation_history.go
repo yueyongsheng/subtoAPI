@@ -40,14 +40,14 @@ func (w *historyWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // Only inspect a stream on the allowlisted, authenticated Responses path. The
 // ordinary handler and its existing writer remain untouched when no grant exists.
-func (h *OpenAIGatewayHandler) beginHistory(c *gin.Context, owner, key int64, body []byte, started time.Time) *conversation.Tap {
+func (h *OpenAIGatewayHandler) beginHistory(c *gin.Context, owner, key int64, body []byte, started time.Time) *conversation.Exchange {
 	if h.history == nil || !h.history.Member(owner) || c.Request.URL.Path != "/v1/responses" || !openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) {
 		return nil
 	}
 	if c.GetHeader("x-openai-subagent") != "" || c.GetHeader("x-codex-parent-thread-id") != "" || conversation.ChildTaskMetadata(c.GetHeader("x-codex-turn-metadata")) {
 		return nil
 	}
-	return h.history.Begin(owner, key, service.ExtractClientSessionID(c), body, started)
+	return h.history.BeginLive(owner, key, service.ExtractClientSessionID(c), c.GetHeader("x-codex-turn-metadata"), body, started)
 }
 
 // Only authenticated web identities can use this feature. Admin APIs manage

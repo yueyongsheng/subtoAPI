@@ -95,17 +95,21 @@ func TestPostgresHistoryOneEncryptedPairForManyTools(t *testing.T) {
 		ledger(t, s, a)
 		require.NoError(t, s.store(ctx, a))
 	}
-	require.Empty(t, b.data)
-	require.Len(t, s.chains.entries, 1)
-	for p := range s.chains.entries {
-		require.NotContains(t, string(p.encrypted), "订单")
+	require.Len(t, b.data, 1)
+	for name, ciphertext := range b.data {
+		require.NotContains(t, string(ciphertext), "订单")
+		plain, e := s.fetch(ctx, name)
+		require.NoError(t, e)
+		require.JSONEq(t, `{"prompt":"看一下订单","answer":""}`, string(plain))
 	}
 	var persisted int
 	require.NoError(t, s.db.QueryRow(`SELECT (SELECT count(*) FROM conversation_turns)+(SELECT count(*) FROM conversation_objects)+(SELECT count(*) FROM conversation_requests)`).Scan(&persisted))
-	require.Zero(t, persisted)
+	require.Equal(t, 51, persisted)
 	pending, err := s.Search(ctx, 1, day(11))
 	require.NoError(t, err)
-	require.Empty(t, pending.Items)
+	require.Len(t, pending.Items, 1)
+	require.Equal(t, "running", pending.Items[0].Status)
+	require.Equal(t, 49, pending.Requests)
 	for _, key := range []int64{11, 12} {
 		wrong := collect(t, s, key, "different", toolResult(prev), mixedFinal, "mix")
 		require.ErrorIs(t, s.store(ctx, wrong), ErrDenied)
@@ -114,9 +118,8 @@ func TestPostgresHistoryOneEncryptedPairForManyTools(t *testing.T) {
 	ledger(t, s, last)
 	require.NoError(t, s.store(ctx, last))
 	require.ErrorIs(t, s.store(ctx, last), ErrDenied)
+	retireReplaced(t, s)
 	require.Len(t, b.data, 1)
-	require.Empty(t, s.chains.entries)
-	require.Zero(t, s.chains.links)
 	for object := range b.data {
 		require.True(t, strings.HasPrefix(object, "history/v1/7d/qa/"))
 		body, e := s.fetch(ctx, object)
@@ -146,17 +149,17 @@ func TestPostgresHistoryCannotResumeExpiredOrStoppedQuestion(t *testing.T) {
 	ctx := t.Context()
 	a := collect(t, s, 11, "session", question, tool, "a")
 	require.NoError(t, s.store(ctx, a))
-	for p := range s.chains.entries {
-		p.started = time.Now().Add(-chainLifetime)
-	}
+	_, err := s.db.Exec(`UPDATE conversation_turns SET expires_at=now()-interval '1 second'`)
+	require.NoError(t, err)
 	v := collect(t, s, 11, "session", toolResult("resp_tool"), stream("no"), "end")
 	require.ErrorIs(t, s.store(ctx, v), ErrDenied)
-	require.Empty(t, s.chains.entries)
+	require.NoError(t, s.sweep(ctx))
+	require.Empty(t, b.data)
 	require.NoError(t, s.store(ctx, a))
 	require.NoError(t, s.Recording(ctx, 1, 11, a.grant.generation, false, false))
-	require.Empty(t, s.chains.entries)
+	require.Len(t, b.data, 1)
 	require.ErrorIs(t, s.store(ctx, v), ErrDenied)
-	require.Empty(t, b.data)
+	require.Len(t, b.data, 1)
 }
 
 func TestPostgresHistoryReplayAndParallelRequests(t *testing.T) {
@@ -175,6 +178,7 @@ func TestPostgresHistoryReplayAndParallelRequests(t *testing.T) {
 	for i := range 2 {
 		require.NoError(t, s.store(ctx, collect(t, s, 11, "session", toolResult(fmt.Sprintf("resp_%d", i)), stream("reply"), fmt.Sprintf("end%d", i))))
 	}
+	retireReplaced(t, s)
 	require.Len(t, b.data, 3)
 }
 

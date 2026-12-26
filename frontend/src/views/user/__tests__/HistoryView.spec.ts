@@ -99,6 +99,30 @@ describe('Conversation history', () => {
     expect(view.text()).not.toContain(history.noReply)
   })
 
+  it('shows the question immediately, hides intermediate output and refreshes the final answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const summary = page(11, false)
+      const detail = page(11, true)
+      summary.items[0].status = detail.items[0].status = 'running'
+      detail.items[0].answer = 'never show progress'
+      api.search.mockResolvedValueOnce(summary).mockResolvedValueOnce(detail)
+      view = render()
+      await flushPromises()
+      expect(view.get('article').text()).toContain('执行中')
+      expect(view.get('article').text()).toContain('question 11')
+      expect(view.text()).not.toContain('never show progress')
+      await vi.advanceTimersByTimeAsync(30000)
+      await flushPromises()
+      expect(view.get('article').text()).toContain('<strong>answer</strong>')
+      expect(view.text()).not.toContain('执行中')
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(api.search).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('requests one key and date, displays text safely, and offers one-click consent', async () => {
     view = render()
     await flushPromises()

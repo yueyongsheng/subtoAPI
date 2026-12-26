@@ -784,6 +784,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return requestPayloadHashValue
 	}
 
+	var history *conversation.Exchange
+	var historyChecked bool
+	defer func() { history.Close() }()
 	for {
 		// Streaming Forward intentionally detaches the upstream request so usage can
 		// be drained after a disconnect. Re-check the client context before every
@@ -1069,7 +1072,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				forwardCtx = openaivideo.WithWorkingLease(forwardCtx, workingLease)
 			}
 			if reqStream && !legacyCompact && !nativeV2 && !videoRead {
-				historyTap := h.beginHistory(c, subject.UserID, apiKey.ID, sessionHashBody, requestStart)
+				if !historyChecked {
+					historyChecked = true
+					history = h.beginHistory(c, subject.UserID, apiKey.ID, sessionHashBody, requestStart)
+				}
+				historyTap := history.Attempt()
 				if historyTap != nil {
 					original := c.Writer
 					defer func() {

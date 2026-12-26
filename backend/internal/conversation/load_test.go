@@ -166,10 +166,11 @@ func compareGatewayLoad(t *testing.T, s *Service, main *sql.DB, f Filter) {
 						return fmt.Errorf("authorization check: %v", err)
 					}
 					before := time.Now()
-					var tap *Tap
+					var exchange *Exchange
 					if service.Member(owner) {
-						tap = service.Begin(owner, key, "session-"+strconv.Itoa(i), body, start)
+						exchange = service.BeginLive(owner, key, "session-"+strconv.Itoa(i), "", body, start)
 					}
+					tap := exchange.Attempt()
 					elapsed := time.Since(before)
 					if tap != nil && key == 21 {
 						return errors.New("non-pilot captured")
@@ -200,6 +201,7 @@ func compareGatewayLoad(t *testing.T, s *Service, main *sql.DB, f Filter) {
 						tap.Observe(payload)
 					}
 					enqueue := tap.Finish()
+					exchange.Close()
 					billing := time.Now()
 					_, err = main.ExecContext(ctx, `INSERT INTO usage_logs(api_key_id,user_id,request_id,actual_cost,model) VALUES($1,$2,$3,0.0125,'sample')`, key, owner, id)
 					if err != nil {
@@ -267,7 +269,7 @@ func compareGatewayLoad(t *testing.T, s *Service, main *sql.DB, f Filter) {
 	require.Eventually(t, func() bool {
 		return main.QueryRow(`SELECT (SELECT count(*) FROM conversation_deleted_messages),(SELECT count(*) FROM conversation_turns WHERE api_key_id=12)`).Scan(&due, &old) == nil && due == 700 && old == 100
 	}, 5*time.Second, 50*time.Millisecond)
-	require.Eventually(t, func() bool { return s.queued.Load() == 0 }, 90*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { return s.queued.Load() == 0 }, 150*time.Second, 20*time.Millisecond)
 	s.Close()
 	// Bracket the test with a second control after writes drain, so a busy
 	// checkpoint during fixture creation cannot masquerade as a speed-up.

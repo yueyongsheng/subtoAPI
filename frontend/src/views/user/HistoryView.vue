@@ -75,7 +75,10 @@ let listJob: AbortController | undefined
 let readJob: AbortController | undefined
 let revision = 0
 let expiry: ReturnType<typeof setTimeout> | undefined
+let poll: ReturnType<typeof setTimeout> | undefined
+const unfinished = (status: string) => ['running', 'waiting', 'interrupted'].includes(status)
 function clearDetail() {
+  clearTimeout(poll)
   readJob?.abort()
   clearTimeout(expiry)
   detail.value = undefined
@@ -156,6 +159,7 @@ async function open(row: HistoryItem, page = 1, all = false) {
       .filter(
         (item) =>
           item.status === 'unavailable' ||
+          (unfinished(item.status) && item.prompt) ||
           (['complete', 'truncated'].includes(item.status) && item.prompt && item.answer)
       )
       .reverse()
@@ -167,8 +171,68 @@ async function open(row: HistoryItem, page = 1, all = false) {
   } catch (e) {
     if (!job.signal.aborted) failed(e)
   } finally {
-    if (!job.signal.aborted) reading.value = false
+    if (!job.signal.aborted) {
+      reading.value = false
+      scheduleUpdate(job)
+    }
   }
+}
+// Poll only the visible list while a turn is open. Bucket reads are needed
+// only for a new turn or when an answer becomes available.
+function scheduleUpdate(job: AbortController) {
+  clearTimeout(poll)
+  if (
+    job.signal.aborted ||
+    !list.value?.items.some((i) => ['running', 'waiting'].includes(i.status))
+  ) return
+  const delay = list.value.items.some((i) => i.status === 'running') ? 30000 : 120000
+  poll = setTimeout(async () => {
+    if (job.signal.aborted || !filter.value || !selected.value) return
+    if (document.visibilityState === 'hidden' || modal.value || saving.value) {
+      scheduleUpdate(job)
+      return
+    }
+    try {
+      // Avoid repeated full-text decryption during a keyword search.
+      const params = { ...filter.value }
+      if (params.keyword) {
+        params.keyword = ''
+        params.thread = selected.value.thread
+        params.page = detailPage.value
+        const detailResult = await historyApi.search(params, job.signal)
+        if (!job.signal.aborted && !modal.value && !saving.value && detailResult.items.some(
+          (i) => detail.value?.items.some((old) => old.id === i.id && old.status !== i.status)
+        )) void query(filter.value!.page, selected.value!.thread)
+        return
+      }
+      const result = await historyApi.search(params, job.signal)
+      if (job.signal.aborted) return
+      if (modal.value || saving.value) return
+      const prev = selected.value
+      const next = result.items.find((i) => i.thread === prev.thread)
+      list.value = result
+      if (!next) {
+        clearDetail()
+        if (result.items.length) void open(result.items[0])
+      } else {
+        selected.value = next
+        if (
+          prev.status !== next.status ||
+          prev.open_turns !== next.open_turns ||
+          prev.turns !== next.turns ||
+          prev.id !== next.id
+        ) {
+          void open(next, detailPage.value, full.value)
+        } else if (!full.value && next.turns === 1 && detail.value?.items[0]?.id === next.id) {
+          Object.assign(detail.value.items[0], next)
+        }
+      }
+    } catch (e) {
+      if (!job.signal.aborted && (e as { status?: number }).status === 403) failed(e)
+    } finally {
+      if (!job.signal.aborted) scheduleUpdate(job)
+    }
+  }, delay)
 }
 function dialog(action: typeof modal.value) {
   name.value = action === 'rename' ? selected.value?.title || '' : ''
@@ -423,7 +487,7 @@ onUnmounted(() => {
                 <p class="muted mt-1">
                   {{ t('history.detail', { turns: item.turns, requests: item.requests }) }}
                   <span v-if="item.ungrouped || item.status !== 'complete'" class="text-amber-600"
-                    >· {{ t('history.' + (item.ungrouped ? 'ungrouped' : item.status)) }}</span
+                    >· {{ t('history.' + (item.ungrouped && !unfinished(item.status) ? 'ungrouped' : item.status)) }}</span
                   >
                 </p>
               </button>
@@ -484,7 +548,7 @@ onUnmounted(() => {
                       >{{ t('history.requests') }} {{ item.requests }} · {{ money(item.cost) }}</span
                     >
                     <span v-if="item.pending">{{ t('history.linking', { n: item.pending }) }}</span><span
-                      v-if="item.status !== 'complete'"
+                      v-if="item.status !== 'complete' && !unfinished(item.status)"
                       class="text-amber-600"
                       >{{ t('history.' + item.status) }}</span
                     >
@@ -498,7 +562,14 @@ onUnmounted(() => {
                     </h3>
                     <p class="text-body">{{ item.prompt }}</p>
                   </div>
-                  <div v-if="item.status !== 'unavailable'" class="px-4">
+                  <div v-if="unfinished(item.status)" role="status" class="flex flex-wrap items-center gap-2 px-4">
+                    <span class="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
+                      <span class="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true"></span>
+                      {{ t('history.' + item.status) }}
+                    </span>
+                    <span class="muted">{{ t('history.' + item.status + 'Hint') }}</span>
+                  </div>
+                  <div v-else-if="item.status !== 'unavailable'" class="px-4">
                     <h3 class="mb-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                       {{ t('history.reply') }}
                     </h3>

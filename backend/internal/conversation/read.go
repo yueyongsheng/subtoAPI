@@ -44,6 +44,7 @@ type Row struct {
 	Ungrouped bool      `json:"ungrouped"`
 	Turns     int       `json:"turns"`
 	Requests  int       `json:"requests"`
+	OpenTurns int       `json:"open_turns"`
 	Pending   int       `json:"pending"`
 	Cost      float64   `json:"cost"`
 }
@@ -116,31 +117,47 @@ func (s *Service) body(ctx context.Context, prompt, reply string) (record, error
 
 // A request is priced only by the immutable usage ledger. Missing links remain
 // visible as pending; billing rows outside the selected threads are reconciled separately.
-// Start with dated ledger entries, including continuations billed after the
-// original question. Only unlinked requests fall back to the turn timestamp.
+// Use dated ledger entries for billing, including cross-day continuations.
+// A newly published question has no billing link and contributes neither
+// requests nor charges. Determine idle state independently of date filters.
 // Keep lookups correlated (OFFSET 0 / LIMIT 1) so PostgreSQL uses the
 // turn and request indexes instead of hashing all rows for a busy key.
 const matching = `WITH events AS (
  SELECT r.turn_id,u.created_at AS activity,u.id AS billed,u.actual_cost AS cost,
- COALESCE(NULLIF(u.requested_model,''),u.model) AS model
+ COALESCE(NULLIF(u.requested_model,''),u.model) AS model, false AS unbilled
  FROM usage_logs u JOIN conversation_requests r ON r.api_key_id=u.api_key_id AND r.request_id=u.request_id
  WHERE u.api_key_id=$1 AND u.user_id=$2 AND u.created_at>=$4 AND u.created_at<$5
  AND ($6='' OR COALESCE(NULLIF(u.requested_model,''),u.model)=$6)
  UNION ALL
- SELECT t.id,t.created_at,NULL,NULL,NULL FROM conversation_turns t
+ SELECT t.id,t.created_at,NULL,NULL,NULL,true FROM conversation_turns t
  JOIN LATERAL (SELECT request_id FROM conversation_requests WHERE turn_id=t.id AND api_key_id=t.api_key_id OFFSET 0) r ON true
  WHERE $6='' AND t.api_key_id=$1 AND t.created_at>=$4 AND t.created_at<$5 AND t.expires_at>now()
  AND (SELECT u.id FROM usage_logs u WHERE u.request_id=r.request_id AND u.api_key_id=$1 AND u.user_id=$2 LIMIT 1) IS NULL
-), per_turn AS (
+ UNION ALL
+ SELECT t.id,t.created_at,NULL,NULL,NULL,false FROM conversation_turns t
+ WHERE $6='' AND t.api_key_id=$1 AND t.created_at>=$4 AND t.created_at<$5 AND t.expires_at>now()
+ AND t.status IN ('running','running_cut','interrupted') AND NOT EXISTS (SELECT 1 FROM conversation_requests WHERE turn_id=t.id)
+), rollup AS (
  SELECT t.id,t.thread_id,MAX(e.activity) AS activity,
- count(e.billed) AS requests,count(*)-count(e.billed) AS pending,COALESCE(sum(e.cost),0) AS cost,
+ count(e.billed) AS requests,count(*) FILTER (WHERE e.unbilled) AS pending,COALESCE(sum(e.cost),0) AS cost,
  string_agg(DISTINCT e.model,', ') AS models,t.created_at,t.status,t.renamed
  FROM events e JOIN LATERAL (
  SELECT id,thread_id,created_at,status,custom_title IS NOT NULL AS renamed FROM conversation_turns
- WHERE id=e.turn_id AND status IN ('complete','truncated') AND api_key_id=$1 AND ($3::bigint=0 OR scope=$3) AND expires_at>now()
+ WHERE id=e.turn_id AND status IN ('complete','truncated','running','running_cut','interrupted') AND api_key_id=$1 AND ($3::bigint=0 OR scope=$3) AND expires_at>now()
  AND ($7='' OR thread_id=$7) AND ($8::text[] IS NULL OR thread_id=ANY($8)) LIMIT 1
  ) t ON true
  GROUP BY t.id,t.thread_id,t.created_at,t.status,t.renamed
+), per_turn AS (
+ SELECT p.*, CASE
+ WHEN p.status NOT IN ('running','running_cut') THEN p.status
+ WHEN NOT EXISTS (SELECT 1 FROM conversation_keys k WHERE k.api_key_id=$1 AND k.recording AND k.consent_at<=p.created_at) THEN 'interrupted'
+ WHEN GREATEST(p.created_at,p.activity)>=now()-interval '2 hours' THEN 'running'
+ WHEN EXISTS (SELECT 1 FROM conversation_requests r JOIN LATERAL (
+   SELECT 1 FROM usage_logs u WHERE u.api_key_id=$1 AND u.request_id=r.request_id AND u.user_id=$2
+   AND u.created_at>=now()-interval '2 hours' LIMIT 1
+ ) recent ON true WHERE r.turn_id=p.id AND r.api_key_id=$1) THEN 'running'
+ ELSE 'waiting' END AS state
+ FROM rollup p
 ) `
 
 // Limit expensive index/ledger aggregation separately from the three reader
@@ -269,14 +286,15 @@ func (s *Service) Search(ctx context.Context, user int64, f Filter) (Page, error
  (array_agg(p.id ORDER BY p.created_at,p.id))[1] AS first_id,
  max(p.id) FILTER (WHERE p.renamed) AS custom_id,
  MAX(p.activity) AS activity,count(*) AS turns,sum(p.requests) AS requests,sum(p.pending) AS pending,sum(p.cost) AS cost,
- bool_or(p.status<>'complete') AS incomplete
+ count(*) FILTER (WHERE p.state IN ('running','waiting')) AS open_turns,
+ bool_or(p.state='running') AS running, bool_or(p.state='waiting') AS waiting, bool_or(p.state<>'complete') AS incomplete
  FROM per_turn p GROUP BY 1,2), selected AS (
  SELECT g.*,count(*) OVER() AS total,sum(g.turns) OVER() AS all_turns,
  sum(g.requests) OVER() AS all_requests,sum(g.cost) OVER() AS all_cost
  FROM grouped g ORDER BY g.activity DESC,g.latest DESC LIMIT 20 OFFSET $9)
  SELECT t.id,t.thread_id,COALESCE(c.custom_title,f.title),g.activity,t.expires_at,COALESCE(p.models,''),
- CASE WHEN $7='' AND g.incomplete THEN 'partial' ELSE t.status END,t.ungrouped,g.turns,g.requests,g.pending,g.cost,t.prompt_object,COALESCE(t.reply_object,''),
- g.total,g.all_turns,g.all_requests,g.all_cost
+ CASE WHEN g.running THEN 'running' WHEN g.waiting THEN 'waiting' WHEN p.state='interrupted' THEN 'interrupted' WHEN $7='' AND g.incomplete THEN 'partial' ELSE p.state END,t.ungrouped,g.turns,g.requests,g.pending,g.cost,t.prompt_object,COALESCE(t.reply_object,''),
+ g.total,g.all_turns,g.all_requests,g.all_cost,g.open_turns
  FROM selected g JOIN conversation_turns t ON t.id=g.latest JOIN per_turn p ON p.id=g.latest
  JOIN conversation_turns f ON f.id=g.first_id LEFT JOIN conversation_turns c ON c.id=g.custom_id
  ORDER BY g.activity DESC,t.id DESC`
@@ -285,7 +303,7 @@ func (s *Service) Search(ctx context.Context, user int64, f Filter) (Page, error
 		var item Row
 		var title []byte
 		var names [2]string
-		err := rows.Scan(&item.ID, &item.Thread, &title, &item.At, &item.Expires, &item.Model, &item.Status, &item.Ungrouped, &item.Turns, &item.Requests, &item.Pending, &item.Cost, &names[0], &names[1], &page.Total, &page.Turns, &page.Requests, &page.Cost)
+		err := rows.Scan(&item.ID, &item.Thread, &title, &item.At, &item.Expires, &item.Model, &item.Status, &item.Ungrouped, &item.Turns, &item.Requests, &item.Pending, &item.Cost, &names[0], &names[1], &page.Total, &page.Turns, &page.Requests, &page.Cost, &item.OpenTurns)
 		if err != nil {
 			return err
 		}

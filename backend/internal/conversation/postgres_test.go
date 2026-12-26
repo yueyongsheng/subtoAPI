@@ -194,7 +194,7 @@ func TestPostgresToolsAndDeletion(t *testing.T) {
 	require.Empty(t, p.Items)
 	replay := collect(t, s, 11, "a", question, stream("old context"), "new-request")
 	require.ErrorIs(t, s.store(ctx, replay), ErrDenied)
-	require.NoError(t, s.sweep(ctx))
+	retireReplaced(t, s)
 	require.Empty(t, m.data)
 	a = collect(t, s, 11, "a", `{"input":[{"role":"user","id":"msg_test","content":"new turn"}]}`, stream("new reply"), "fresh")
 	require.NoError(t, s.store(ctx, a))

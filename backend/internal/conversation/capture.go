@@ -47,6 +47,8 @@ func clip(v string, max int) string {
 }
 
 type candidate struct {
+	opening                                    *opening
+	stable                                     bool
 	grant                                      grant
 	started                                    time.Time
 	thread, match, previous, response, request string
@@ -56,14 +58,22 @@ type candidate struct {
 
 // Only the last explicit human message can create a turn. A tool continuation
 // can finish an existing, still pending turn but must never recreate old prompts.
-func (s *Service) input(g grant, session string, body []byte, started time.Time) (candidate, bool) {
+func (s *Service) input(g grant, session, metadata string, body []byte, started time.Time) (candidate, bool) {
 	a := candidate{grant: g, started: started, ungrouped: session == ""}
 	if session == "" {
 		session = uuid.NewString()
 	}
 	a.thread = s.digest("thread", g.owner, g.key, g.scope, session)
 	root := gjson.ParseBytes(body)
-	if root.Get("model").Str == "codex-auto-review" || ChildTaskMetadata(root.Get("client_metadata.x-codex-turn-metadata").String()) || root.Get("client_metadata.x-openai-subagent").String() != "" || root.Get("client_metadata.x-codex-parent-thread-id").String() != "" {
+	bodyMeta := root.Get("client_metadata.x-codex-turn-metadata").String()
+	if ChildTaskMetadata(metadata) {
+		return a, false
+	}
+	turn, valid := clientTurn(metadata, bodyMeta)
+	if !valid {
+		return a, false
+	}
+	if root.Get("model").Str == "codex-auto-review" || ChildTaskMetadata(bodyMeta) || root.Get("client_metadata.x-openai-subagent").String() != "" || root.Get("client_metadata.x-codex-parent-thread-id").String() != "" {
 		return a, false
 	}
 	input := root.Get("input")
@@ -120,12 +130,18 @@ func (s *Service) input(g grant, session string, body []byte, started time.Time)
 			a.prompt = strings.Clone(text)
 		}
 	}
+	if turn != "" && !a.ungrouped {
+		a.match = s.digest("codex-turn", a.thread, turn)
+		a.stable = true
+		a.identified = true
+	}
 	return a, a.prompt != "" || (a.continuation && (a.previous != "" || a.match != ""))
 }
 
 // Tap observes only complete SSE data fields successfully written downstream.
 // It never holds a gin.Context or a reference to the raw request after Begin.
 type Tap struct {
+	exchange                                               *Exchange
 	mu                                                     sync.Mutex
 	s                                                      *Service
 	item                                                   candidate
@@ -261,8 +277,8 @@ func (t *Tap) event(ev gjson.Result) {
 	}
 }
 
-// Only final replies can be persisted. A tool step can carry a question to
-// the next request without creating a history entry.
+// Only final replies can complete an existing question. A tool step may
+// attach a billing reference, never the tool output or a progress message.
 func (t *Tap) Finish() func(string) {
 	if t == nil {
 		return nil
@@ -273,7 +289,9 @@ func (t *Tap) Finish() func(string) {
 		return nil
 	}
 	t.closed = true
-	defer func() { <-t.s.slots }()
+	if t.exchange == nil {
+		defer func() { <-t.s.slots }()
+	}
 	if len(t.line) > 0 {
 		t.endLine()
 	}
@@ -301,6 +319,9 @@ func (t *Tap) Finish() func(string) {
 	default:
 		a.status = "complete"
 	}
+	if t.exchange != nil {
+		t.exchange.settled = true
+	}
 	s := t.s
 	return func(id string) {
 		if id == "" || len(id) > 512 {
@@ -310,4 +331,27 @@ func (t *Tap) Finish() func(string) {
 		job.request = strings.Clone(id)
 		s.enqueue(job)
 	}
+}
+
+// Header and body can both carry turn metadata. Do not choose between
+// conflicting identifiers or preserve any of the raw metadata.
+func clientTurn(sources ...string) (string, bool) {
+	var turn string
+	for _, raw := range sources {
+		if raw == "" {
+			continue
+		}
+		if !gjson.Valid(raw) {
+			return "", false
+		}
+		v := gjson.Get(raw, "turn_id")
+		if !v.Exists() || v.Type == gjson.Null {
+			continue
+		}
+		if v.Type != gjson.String || len(v.Str) > 255 || strings.TrimSpace(v.Str) == "" || (turn != "" && turn != v.Str) {
+			return "", false
+		}
+		turn = v.Str
+	}
+	return turn, true
 }

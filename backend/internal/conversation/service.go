@@ -62,7 +62,6 @@ type issue struct {
 	at    time.Time
 }
 type Service struct {
-	chains            chainCache
 	recent            sync.Map // key ID -> issue; no user text, errors or object names
 	db                *sql.DB
 	closeDB           func() error
@@ -190,7 +189,6 @@ func (s *Service) refresh() {
 	state := &snapshot{grants: make(map[int64]grant), members: make(map[int64]bool), at: time.Now()}
 	defer func() {
 		s.policy.Store(state)
-		s.chains.prune(state)
 	}()
 	state.disk, state.blocked = s.guard.sample(s.disk())
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -231,6 +229,9 @@ func (s *Service) Member(user int64) bool {
 	return p != nil && p.members[user] && time.Since(p.at) < time.Minute
 }
 func (s *Service) Begin(owner, key int64, session string, body []byte, started time.Time) *Tap {
+	return s.begin(owner, key, session, "", body, started)
+}
+func (s *Service) begin(owner, key int64, session, metadata string, body []byte, started time.Time) *Tap {
 	if s == nil {
 		return nil
 	}
@@ -264,7 +265,7 @@ func (s *Service) Begin(owner, key int64, session string, body []byte, started t
 		<-s.slots
 		return nil
 	}
-	a, ok := s.input(g, session, body, started)
+	a, ok := s.input(g, session, metadata, body, started)
 	s.parsing.Add(-size)
 	if !ok {
 		<-s.slots
@@ -366,12 +367,26 @@ func (s *Service) store(ctx context.Context, a candidate) error {
 	if p := s.policy.Load(); p == nil || p.blocked != "" || p.grants[g.key] != g || time.Since(p.at) > time.Minute {
 		return ErrDenied
 	}
-	requests, err := s.join(&a)
-	if err != nil || len(requests) == 0 {
-		return err
+	if a.status == "running" {
+		return s.insert(ctx, a, []string{})
 	}
-	if (a.status != "complete" && a.status != "truncated") || a.prompt == "" || a.answer == "" {
+	if a.opening != nil || a.continuation {
+		return s.advance(ctx, a)
+	}
+	if a.prompt == "" || a.request == "" {
 		return ErrDenied
+	}
+	if a.status == "pending" {
+		a.status = "running"
+	} else if (a.status != "complete" && a.status != "truncated") || a.answer == "" {
+		return ErrDenied
+	}
+	return s.insert(ctx, a, []string{a.request})
+}
+func (s *Service) insert(ctx context.Context, a candidate, requests []string) error {
+	g := a.grant
+	if a.status == "running" && a.cut {
+		a.status = "running_cut"
 	}
 	value := record{clip(redact(a.prompt), maxText), clip(redact(a.answer), maxText)}
 	payload, err := json.Marshal(value)
@@ -405,8 +420,7 @@ func (s *Service) store(ctx context.Context, a candidate) error {
 	if err != nil {
 		return err
 	}
-	var linked int64
-	if err = tx.QueryRowContext(ctx, `UPDATE conversation_objects SET turn_id=$2,purge_after=now() WHERE object_name=$1 AND turn_id IS NULL RETURNING turn_id`, obj, turnID).Scan(&linked); err != nil {
+	if err = attachObject(ctx, tx, obj, turnID); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_requests(api_key_id,request_id,turn_id,response_ref)
@@ -414,5 +428,8 @@ func (s *Service) store(ctx context.Context, a candidate) error {
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err == nil && a.opening != nil {
+		a.opening.id = turnID
+	}
+	return err
 }
