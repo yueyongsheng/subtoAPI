@@ -62,7 +62,7 @@ func TestBackgroundCannotCreateOrResume(t *testing.T) {
 	}
 	require.Empty(t, s.queue)
 	for _, meta := range []string{"", liveMeta, `{"turn_id":"turn-A","request_kind":"turn"}`} {
-		_, ok := s.input(grant{key: 11, owner: 1}, "session", meta, []byte(mixedQuestion), time.Now())
+		_, ok := s.input(grant{key: 11, owner: 1}, "session", meta, []byte(mixedQuestion), time.Now(), false)
 		require.True(t, ok, meta)
 	}
 }
@@ -78,6 +78,6 @@ func TestLegacyCheckpointIsNotASamplingStep(t *testing.T) {
 		require.Nil(t, s.BeginLive(1, 11, "session", liveMeta, []byte(body), time.Now()))
 	}
 	require.Empty(t, s.queue)
-	_, ok := s.input(grant{key: 11, owner: 1}, "session", liveMeta, []byte(`{"input":[{"role":"user","content":"You are performing a CONTEXT CHECKPOINT COMPACTION."},{"role":"user","content":"My new question"}]}`), time.Now())
+	_, ok := s.input(grant{key: 11, owner: 1}, "session", liveMeta, []byte(`{"input":[{"role":"user","content":"You are performing a CONTEXT CHECKPOINT COMPACTION."},{"role":"user","content":"My new question"}]}`), time.Now(), false)
 	require.True(t, ok)
 }

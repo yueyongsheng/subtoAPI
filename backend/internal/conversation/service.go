@@ -237,9 +237,9 @@ func (s *Service) Member(user int64) bool {
 	return p != nil && p.members[user] && time.Since(p.at) < time.Minute
 }
 func (s *Service) Begin(owner, key int64, session string, body []byte, started time.Time) *Tap {
-	return s.begin(owner, key, session, "", body, started)
+	return s.begin(owner, key, session, "", body, started, false)
 }
-func (s *Service) begin(owner, key int64, session, metadata string, body []byte, started time.Time) *Tap {
+func (s *Service) begin(owner, key int64, session, metadata string, body []byte, started time.Time, hasState bool) *Tap {
 	if s == nil {
 		return nil
 	}
@@ -280,7 +280,7 @@ func (s *Service) begin(owner, key int64, session, metadata string, body []byte,
 		<-s.slots
 		return nil
 	}
-	a, ok := s.input(g, session, metadata, body, started)
+	a, ok := s.input(g, session, metadata, body, started, hasState)
 	s.parsing.Add(-size)
 	if !ok {
 		<-s.slots

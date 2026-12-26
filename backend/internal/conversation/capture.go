@@ -48,6 +48,7 @@ func clip(v string, max int) string {
 
 type candidate struct {
 	missingPrompt                              bool
+	freshUnclear                               bool
 	opening                                    *opening
 	stable                                     bool
 	grant                                      grant
@@ -59,7 +60,7 @@ type candidate struct {
 
 // Only the last explicit human message can create a turn. A tool continuation
 // can finish an existing, still pending turn but must never recreate old prompts.
-func (s *Service) input(g grant, session, metadata string, body []byte, started time.Time) (candidate, bool) {
+func (s *Service) input(g grant, session, metadata string, body []byte, started time.Time, hasState bool) (candidate, bool) {
 	a := candidate{grant: g, started: started, ungrouped: session == ""}
 	if session == "" {
 		session = uuid.NewString()
@@ -129,7 +130,25 @@ func (s *Service) input(g grant, session, metadata string, body []byte, started 
 	if turn != "" && !a.ungrouped {
 		a.match = s.digest("codex-turn", a.thread, turn)
 		a.stable, a.identified = true, true
-		if _, attested := s.handoverStart(a); attested || lastKind != "human" {
+		_, attested := s.handoverStart(a)
+		if !attested && !hasState && prev == "" && input.IsArray() && (lastKind == "other" || (lastKind == "human" && passiveContext(lastUser))) {
+			if first, fresh := freshUserStart(session, turn, metadata, bodyMeta, started); fresh {
+				current, opaque := currentUserSegment(input)
+				if current.Exists() && !checkpointInstruction(input, current) {
+					plain, cut := textOf(current, "input_text")
+					if plain != "" {
+						a.started = first
+						a.continuation, a.freshUnclear = opaque, opaque
+						if !opaque {
+							a.prompt = strings.Clone(plain)
+							a.cut = cut
+						}
+						return a, true
+					}
+				}
+			}
+		}
+		if attested || lastKind != "human" {
 			a.cut = false
 			a.continuation = true
 			return a, true

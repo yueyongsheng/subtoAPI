@@ -48,7 +48,7 @@ func (h *OpenAIGatewayHandler) beginHistory(c *gin.Context, owner, key int64, bo
 		h.history.NoteChild(owner, key)
 		return nil
 	}
-	return h.history.BeginLive(owner, key, service.ExtractClientSessionID(c), c.GetHeader("x-codex-turn-metadata"), body, started)
+	return h.history.BeginLiveStep(owner, key, service.ExtractClientSessionID(c), c.GetHeader("x-codex-turn-metadata"), body, started, c.GetHeader("x-codex-turn-state") != "")
 }
 
 // Only authenticated web identities can use this feature. Admin APIs manage

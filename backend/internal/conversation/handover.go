@@ -78,6 +78,11 @@ func (s *Service) resume(ctx context.Context, a candidate) error {
 		return ErrDenied
 	}
 	first, ok := s.handoverStart(a)
+	// A fresh live user request with an opaque trailing developer message
+	// can record its own billed activity, never a guessed question.
+	if a.freshUnclear && a.stable && a.identified && !a.ungrouped && a.match != "" && a.previous == "" {
+		first, ok = a.started, true
+	}
 	if !ok {
 		return ErrDenied
 	}

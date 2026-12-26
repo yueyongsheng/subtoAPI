@@ -15,7 +15,12 @@ type Exchange struct {
 type opening struct{ id int64 }
 
 func (s *Service) BeginLive(owner, key int64, session, metadata string, body []byte, started time.Time) *Exchange {
-	t := s.begin(owner, key, session, metadata, body, started)
+	return s.BeginLiveStep(owner, key, session, metadata, body, started, false)
+}
+
+// BeginLiveStep treats a supplied turn state as a continuation boundary.
+func (s *Service) BeginLiveStep(owner, key int64, session, metadata string, body []byte, started time.Time, hasState bool) *Exchange {
+	t := s.begin(owner, key, session, metadata, body, started, hasState)
 	if t == nil {
 		return nil
 	}
