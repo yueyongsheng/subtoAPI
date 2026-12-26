@@ -145,3 +145,24 @@ func textOf(item gjson.Result, kind string) (string, bool) {
 func ChildTaskMetadata(raw string) bool {
 	return raw != "" && (gjson.Get(raw, "subagent_kind").String() != "" || gjson.Get(raw, "parent_thread_id").String() != "")
 }
+
+// Older Codex builds can send an explicit checkpoint instruction in the
+// last user envelope without marking the request as a compaction. A prior
+// checkpoint in the context of a new question is not the current instruction.
+func checkpointInstruction(input, lastUser gjson.Result) bool {
+	content := input
+	if input.Type != gjson.String {
+		if !lastUser.Exists() {
+			return false
+		}
+		content = lastUser.Get("content")
+		if content.IsArray() {
+			content = content.Get(`#(type=="input_text").text`)
+		}
+	}
+	if content.Type != gjson.String {
+		return false
+	}
+	prefix := strings.ToLower(clip(strings.TrimSpace(content.Str), 80))
+	return strings.HasPrefix(prefix, "you are performing a context checkpoint compaction") || strings.HasPrefix(prefix, "you are generating a context checkpoint")
+}

@@ -71,6 +71,12 @@ func (s *Service) input(g grant, session, metadata string, body []byte, started 
 		s.NoteChild(g.owner, g.key)
 		return a, false
 	}
+	// A checkpoint can reuse both identifiers and emit a completed assistant
+	// message. Reject background requests before creating an Exchange, so
+	// neither Finish nor Close can change the user's live turn.
+	if !mainRequest(metadata) || !mainRequest(bodyMeta) {
+		return a, false
+	}
 	turn, valid := clientTurn(metadata, bodyMeta)
 	if !valid {
 		s.note(g, "skipped")
@@ -113,6 +119,9 @@ func (s *Service) input(g grant, session, metadata string, body []byte, started 
 			}
 			return true
 		})
+	}
+	if lastKind != "tool" && checkpointInstruction(input, lastUser) {
+		return a, false
 	}
 	// Stable transport identity is independent of the last input item. Codex
 	// can end a step with a developer message, an automatic notification or
@@ -361,6 +370,27 @@ func (t *Tap) Finish() func(string) {
 		job.request = strings.Clone(id)
 		s.enqueue(job)
 	}
+}
+
+// Older clients omit request_kind. An explicit kind must unambiguously
+// describe ordinary turn sampling, including a tool continuation.
+func mainRequest(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	meta := gjson.Parse(raw)
+	if !meta.IsObject() {
+		return false
+	}
+	seen, ok := false, true
+	meta.ForEach(func(k, v gjson.Result) bool {
+		if k.Str == "request_kind" {
+			ok = !seen && v.Type == gjson.String && v.Str == "turn"
+			seen = true
+		}
+		return ok
+	})
+	return ok
 }
 
 // Header and body can both carry turn metadata. Do not choose between

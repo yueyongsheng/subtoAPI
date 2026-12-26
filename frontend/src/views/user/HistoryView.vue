@@ -180,12 +180,15 @@ async function open(row: HistoryItem, page = 1, all = false) {
   }
 }
 // Watch today's empty first page without fetching or decrypting old messages.
-function watchEmpty() {
+function watchToday() {
   const f = filter.value
   return !!(
     f && f.page === 1 && !f.keyword && !f.to_time && f.to === today() &&
-    f.key_id === key.value?.id && key.value.recording && !guard.value && list.value?.total === 0
+    f.key_id === key.value?.id && key.value.recording && !guard.value
   )
+}
+function watchEmpty() {
+  return watchToday() && list.value?.total === 0
 }
 function scheduleEmpty(job: AbortController) {
   clearTimeout(poll)
@@ -208,15 +211,19 @@ function scheduleEmpty(job: AbortController) {
     }
   }, 30000)
 }
-// Poll only the visible list while a turn is open. Bucket reads are needed
-// only for a new turn or when an answer becomes available.
+// Interrupted streams can resume on the same turn. Keep today's visible
+// list current, without reloading unchanged answers from object storage.
 function scheduleUpdate(job: AbortController) {
   clearTimeout(poll)
   if (
     job.signal.aborted ||
-    !list.value?.items.some((i) => ['running', 'waiting'].includes(i.status))
+    !list.value ||
+    (!watchToday() && !list.value.items.some((i) => ['running', 'waiting'].includes(i.status)))
   ) return
-  const delay = list.value.items.some((i) => i.status === 'running') ? 30000 : 120000
+  const active = list.value.items.some((i) =>
+    i.status === 'running' || (i.status === 'interrupted' && Date.parse(i.at) >= Date.now() - 120000)
+  )
+  const delay = active ? 30000 : 120000
   poll = setTimeout(async () => {
     if (job.signal.aborted || !filter.value || !selected.value) return
     if (document.visibilityState === 'hidden' || modal.value || saving.value) {
@@ -245,6 +252,7 @@ function scheduleUpdate(job: AbortController) {
       if (!next) {
         clearDetail()
         if (result.items.length) void open(result.items[0])
+        else if (listJob) scheduleEmpty(listJob)
       } else {
         selected.value = next
         if (

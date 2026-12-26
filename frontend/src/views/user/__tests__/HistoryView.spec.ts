@@ -120,6 +120,37 @@ describe('Conversation history', () => {
     }
   })
 
+  it('picks up an interrupted task again without loading unchanged answers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      api.settings.mockResolvedValue({ ...policy, keys: [{ ...keys[0], recording: true }] })
+      let status = 'interrupted'
+      api.search.mockImplementation(async (f: HistoryFilter) => {
+        const p = page(11, !!f.thread)
+        p.items[0].status = status
+        return p
+      })
+      view = render()
+      await flushPromises()
+      expect(view.get('article').text()).toContain('未收到完整答复')
+      expect(view.get('article').text()).not.toContain('<strong>answer</strong>')
+      status = 'running'
+      await vi.advanceTimersByTimeAsync(30000)
+      await flushPromises()
+      expect(view.get('article').text()).toContain('执行中')
+      status = 'complete'
+      await vi.advanceTimersByTimeAsync(30000)
+      await flushPromises()
+      expect(view.get('article').text()).toContain('<strong>answer</strong>')
+      await vi.advanceTimersByTimeAsync(120000)
+      await flushPromises()
+      expect(api.search.mock.calls.filter(([f]) => f.thread)).toHaveLength(3)
+      expect(api.search.mock.calls.filter(([f]) => !f.thread)).toHaveLength(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not poll empty results after stopping or leak an owner diagnostic to a viewer', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
