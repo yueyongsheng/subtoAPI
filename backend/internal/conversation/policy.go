@@ -8,6 +8,7 @@ import (
 )
 
 type Key struct {
+	Diagnostic *Diagnostic `json:"diagnostic,omitempty"`
 	// Only an explicit, per-key attestation on the authenticated admin route can start a new grant.
 	AuthorizedStart bool       `json:"authorized_start,omitempty"`
 	AdminStarted    bool       `json:"admin_started,omitempty"`
@@ -81,6 +82,9 @@ func (s *Service) Policy(ctx context.Context, user int64, admin bool) (Policy, e
 			if valid && problem.scope == scope && time.Since(problem.at) < time.Hour {
 				k.Issue = "incomplete"
 			}
+		}
+		if k.Owner && k.Recording {
+			k.Diagnostic = s.diagnostic(k.ID, scope, k.Generation, time.Time{}, time.Time{})
 		}
 		if !admin && !k.Owner {
 			k.Viewer = 0

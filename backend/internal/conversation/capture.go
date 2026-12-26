@@ -47,6 +47,7 @@ func clip(v string, max int) string {
 }
 
 type candidate struct {
+	missingPrompt                              bool
 	opening                                    *opening
 	stable                                     bool
 	grant                                      grant
@@ -67,13 +68,19 @@ func (s *Service) input(g grant, session, metadata string, body []byte, started 
 	root := gjson.ParseBytes(body)
 	bodyMeta := root.Get("client_metadata.x-codex-turn-metadata").String()
 	if ChildTaskMetadata(metadata) {
+		s.NoteChild(g.owner, g.key)
 		return a, false
 	}
 	turn, valid := clientTurn(metadata, bodyMeta)
 	if !valid {
+		s.note(g, "skipped")
 		return a, false
 	}
-	if root.Get("model").Str == "codex-auto-review" || ChildTaskMetadata(bodyMeta) || root.Get("client_metadata.x-openai-subagent").String() != "" || root.Get("client_metadata.x-codex-parent-thread-id").String() != "" {
+	if root.Get("model").Str == "codex-auto-review" {
+		return a, false
+	}
+	if ChildTaskMetadata(bodyMeta) || root.Get("client_metadata.x-openai-subagent").String() != "" || root.Get("client_metadata.x-codex-parent-thread-id").String() != "" {
+		s.NoteChild(g.owner, g.key)
 		return a, false
 	}
 	input := root.Get("input")
@@ -110,9 +117,11 @@ func (s *Service) input(g grant, session, metadata string, body []byte, started 
 	if lastKind == "tool" {
 		a.continuation = true
 		if a.ungrouped {
+			s.note(g, "unmatched")
 			return a, false
 		}
 	} else if lastKind != "human" {
+		s.note(g, "no_text")
 		return a, false
 	}
 	if lastUser.Exists() {
@@ -135,7 +144,11 @@ func (s *Service) input(g grant, session, metadata string, body []byte, started 
 		a.stable = true
 		a.identified = true
 	}
-	return a, a.prompt != "" || (a.continuation && (a.previous != "" || a.match != ""))
+	ok := a.prompt != "" || (a.continuation && (a.previous != "" || a.match != ""))
+	if !ok {
+		s.note(g, "no_text")
+	}
+	return a, ok
 }
 
 // Tap observes only complete SSE data fields successfully written downstream.

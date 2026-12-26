@@ -32,29 +32,33 @@ type Filter struct {
 	Page     int    `json:"page"`
 }
 type Row struct {
-	ID        int64     `json:"id"`
-	Thread    string    `json:"thread"`
-	Title     string    `json:"title"`
-	Prompt    string    `json:"prompt,omitempty"`
-	Answer    string    `json:"answer,omitempty"`
-	At        time.Time `json:"at"`
-	Expires   time.Time `json:"expires"`
-	Model     string    `json:"model"`
-	Status    string    `json:"status"`
-	Ungrouped bool      `json:"ungrouped"`
-	Turns     int       `json:"turns"`
-	Requests  int       `json:"requests"`
-	OpenTurns int       `json:"open_turns"`
-	Pending   int       `json:"pending"`
-	Cost      float64   `json:"cost"`
+	MissingPrompt bool      `json:"missing_prompt,omitempty"`
+	ID            int64     `json:"id"`
+	Thread        string    `json:"thread"`
+	Title         string    `json:"title"`
+	Prompt        string    `json:"prompt,omitempty"`
+	Answer        string    `json:"answer,omitempty"`
+	At            time.Time `json:"at"`
+	Expires       time.Time `json:"expires"`
+	Model         string    `json:"model"`
+	Status        string    `json:"status"`
+	Ungrouped     bool      `json:"ungrouped"`
+	Turns         int       `json:"turns"`
+	Requests      int       `json:"requests"`
+	OpenTurns     int       `json:"open_turns"`
+	Pending       int       `json:"pending"`
+	Cost          float64   `json:"cost"`
 }
 type Page struct {
-	Items    []Row    `json:"items"`
-	Total    int      `json:"total"`
-	Cost     float64  `json:"cost"`
-	Requests int      `json:"requests"`
-	Turns    int      `json:"turns"`
-	Other    *float64 `json:"other_cost,omitempty"`
+	Unlinked    int         `json:"unlinked_requests,omitempty"`
+	LastRequest *time.Time  `json:"last_request_at,omitempty"`
+	Diagnostic  *Diagnostic `json:"diagnostic,omitempty"`
+	Items       []Row       `json:"items"`
+	Total       int         `json:"total"`
+	Cost        float64     `json:"cost"`
+	Requests    int         `json:"requests"`
+	Turns       int         `json:"turns"`
+	Other       *float64    `json:"other_cost,omitempty"`
 }
 
 func (f Filter) bounds() (time.Time, time.Time, error) {
@@ -329,6 +333,7 @@ func (s *Service) Search(ctx context.Context, user int64, f Filter) (Page, error
 					page.Items[i].Status = "unavailable"
 					return nil
 				}
+				page.Items[i].MissingPrompt = v.MissingPrompt
 				page.Items[i].Prompt = v.Prompt
 				page.Items[i].Answer = v.Answer
 				return nil
@@ -339,12 +344,17 @@ func (s *Service) Search(ctx context.Context, user int64, f Filter) (Page, error
 		}
 	} else if user == access.owner && term == "" {
 		var total float64
-		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(sum(actual_cost),0) FROM usage_logs WHERE api_key_id=$1 AND user_id=$2 AND created_at>=$3 AND created_at<$4 AND ($5='' OR COALESCE(NULLIF(requested_model,''),model)=$5)`, f.Key, user, from, to, args[5]).Scan(&total)
+		var n int
+		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(sum(actual_cost),0), count(*), max(created_at) FROM usage_logs WHERE api_key_id=$1 AND user_id=$2 AND created_at>=$3 AND created_at<$4 AND ($5='' OR COALESCE(NULLIF(requested_model,''),model)=$5)`, f.Key, user, from, to, args[5]).Scan(&total, &n, &page.LastRequest)
 		if err != nil {
 			return Page{}, err
 		}
 		other := max(0, total-page.Cost)
 		page.Other = &other
+		page.Unlinked = max(0, n-page.Requests)
+		if args[5] == "" {
+			page.Diagnostic = s.diagnostic(f.Key, access.scope, access.generation, from, to)
+		}
 	}
 	// Recheck permission and expiry after remote I/O. A concurrently deleted turn cannot leak via a slow GET.
 	if current, e := s.access(ctx, user, f.Key); e != nil || current != access {

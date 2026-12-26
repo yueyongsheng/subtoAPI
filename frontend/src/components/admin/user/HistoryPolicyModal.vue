@@ -73,6 +73,11 @@
             {{ t('history.storage', { used: mib(key.used_bytes), limit: key.quota_mib }) }}</span
           >
         </div>
+        <HistoryDiagnostic
+          v-if="key.recording && key.diagnostic"
+          :value="key.diagnostic"
+          class="rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-700"
+        />
         <div v-if="!key.retired" class="grid gap-2 sm:grid-cols-3">
           <label
             >{{ t('history.keyQuota')
@@ -187,6 +192,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HistoryDiagnostic from '@/components/common/HistoryDiagnostic.vue'
 import HistoryThreadManager from './HistoryThreadManager.vue'
 import { historyApi, type HistoryKey, type HistoryPolicy } from '@/api/history'
 import { useAppStore } from '@/stores/app'

@@ -55,7 +55,7 @@ func (s *Service) lookupTurn(ctx context.Context, a candidate) (activeTurn, erro
 		return row, rows.Err()
 	}
 	if row.id == 0 {
-		return row, ErrDenied
+		return row, errNoOpening
 	}
 	return row, nil
 }
@@ -65,6 +65,9 @@ func (s *Service) lookupTurn(ctx context.Context, a candidate) (activeTurn, erro
 // elapses. No database transaction is open during a bucket operation.
 func (s *Service) advance(ctx context.Context, a candidate) error {
 	t, err := s.lookupTurn(ctx, a)
+	if errors.Is(err, errNoOpening) {
+		return s.resume(ctx, a)
+	}
 	if err != nil {
 		return err
 	}
@@ -101,7 +104,7 @@ func (s *Service) advance(ctx context.Context, a candidate) error {
 			return e
 		}
 		var value record
-		if e = json.Unmarshal(plain, &value); e != nil || value.Prompt == "" || value.Answer != "" {
+		if e = json.Unmarshal(plain, &value); e != nil || (value.Prompt == "" && !value.MissingPrompt) || value.Answer != "" {
 			return ErrDenied
 		}
 		value.Answer = clip(redact(a.answer), maxText)

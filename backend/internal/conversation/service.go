@@ -62,6 +62,8 @@ type issue struct {
 	at    time.Time
 }
 type Service struct {
+	observed          sync.Map
+	handovers         []handover
 	recent            sync.Map // key ID -> issue; no user text, errors or object names
 	db                *sql.DB
 	closeDB           func() error
@@ -180,6 +182,12 @@ func (s *Service) refresh() {
 	}
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
+	s.observed.Range(func(k, v any) bool {
+		if o, ok := v.(observation); !ok || time.Since(o.at) >= time.Hour {
+			s.observed.CompareAndDelete(k, v)
+		}
+		return true
+	})
 	s.recent.Range(func(id, value any) bool {
 		if problem, ok := value.(issue); ok && time.Since(problem.at) > time.Hour {
 			s.recent.CompareAndDelete(id, value)
@@ -247,6 +255,7 @@ func (s *Service) begin(owner, key int64, session, metadata string, body []byte,
 	if len(s.queue) == cap(s.queue) || s.queued.Load() >= queueLimit {
 		s.dropped.Add(1)
 		s.markIssue(g)
+		s.note(g, "busy")
 		return nil
 	}
 	select {
@@ -254,6 +263,7 @@ func (s *Service) begin(owner, key int64, session, metadata string, body []byte,
 	default:
 		s.dropped.Add(1)
 		s.markIssue(g)
+		s.note(g, "busy")
 		return nil
 	}
 	// Bound aggregate raw input examined at once independently of queued text.
@@ -262,6 +272,11 @@ func (s *Service) begin(owner, key int64, session, metadata string, body []byte,
 		s.parsing.Add(-size)
 		s.dropped.Add(1)
 		s.markIssue(g)
+		if len(body) > maxInput {
+			s.note(g, "too_large")
+		} else {
+			s.note(g, "busy")
+		}
 		<-s.slots
 		return nil
 	}
@@ -287,6 +302,7 @@ func (s *Service) enqueue(a candidate) {
 	s.queued.Add(-a.weight())
 	s.dropped.Add(1)
 	s.markIssue(a.grant)
+	s.note(a.grant, "busy")
 }
 func (s *Service) process(ctx context.Context, a candidate) {
 	defer s.queued.Add(-a.weight())
@@ -298,7 +314,9 @@ func (s *Service) process(ctx context.Context, a candidate) {
 	}()
 	op, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if err := s.store(op, a); err != nil {
+	err := s.store(op, a)
+	s.noteResult(a, err)
+	if err != nil {
 		if !errors.Is(err, ErrDenied) {
 			s.markIssue(a.grant)
 		}
@@ -311,8 +329,9 @@ func (s *Service) process(ctx context.Context, a candidate) {
 }
 
 type record struct {
-	Prompt string `json:"prompt"`
-	Answer string `json:"answer"`
+	MissingPrompt bool   `json:"missing_prompt,omitempty"`
+	Prompt        string `json:"prompt"`
+	Answer        string `json:"answer"`
 }
 type rowQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -351,6 +370,16 @@ func (s *Service) verify(ctx context.Context, q rowQuery, a candidate, requests 
 	if err != nil {
 		return err
 	}
+	if a.missingPrompt {
+		var conflict bool
+		err = q.QueryRowContext(ctx, `SELECT $2::timestamptz <= clock_timestamp() OR EXISTS (SELECT 1 FROM conversation_requests WHERE api_key_id=$1 AND response_ref IN (NULLIF($3,''),NULLIF($4,'')))`, g.key, a.started.Add(time.Duration(g.days)*24*time.Hour), a.previous, a.response).Scan(&conflict)
+		if err != nil {
+			return err
+		}
+		if conflict {
+			return ErrDenied
+		}
+	}
 	var used, keyUsed int64
 	err = q.QueryRowContext(ctx, `SELECT COALESCE(SUM(used_bytes),0),COALESCE(SUM(used_bytes) FILTER(WHERE api_key_id=$2),0)
  FROM conversation_keys WHERE user_id=$1`, g.owner, g.key).Scan(&used, &keyUsed)
@@ -388,7 +417,7 @@ func (s *Service) insert(ctx context.Context, a candidate, requests []string) er
 	if a.status == "running" && a.cut {
 		a.status = "running_cut"
 	}
-	value := record{clip(redact(a.prompt), maxText), clip(redact(a.answer), maxText)}
+	value := record{Prompt: clip(redact(a.prompt), maxText), Answer: clip(redact(a.answer), maxText), MissingPrompt: a.missingPrompt}
 	payload, err := json.Marshal(value)
 	if err != nil {
 		return err
@@ -413,10 +442,14 @@ func (s *Service) insert(ctx context.Context, a candidate, requests []string) er
 	if err = s.verify(ctx, tx, a, requests, size, true); err != nil {
 		return err
 	}
+	expires := leasedAt.Add(time.Duration(g.days) * 24 * time.Hour)
+	if a.missingPrompt {
+		expires = a.started.Add(time.Duration(g.days) * 24 * time.Hour)
+	}
 	var turnID int64
 	err = tx.QueryRowContext(ctx, `INSERT INTO conversation_turns(api_key_id,scope,thread_id,match_id,prompt_object,title,status,ungrouped,size_bytes,created_at,expires_at,custom_title)
  VALUES($1,$2,$3::varchar,$4,$5,$6,$7,$8,$9,$10::timestamptz,$11::timestamptz,
- (SELECT custom_title FROM conversation_turns WHERE api_key_id=$1 AND thread_id=$3 AND expires_at>now() AND custom_title IS NOT NULL AND prompt_object LIKE 'history/v1/%/qa/%' ORDER BY id DESC LIMIT 1)) RETURNING id`, g.key, g.scope, a.thread, a.match, obj, title, a.status, a.ungrouped, size, leasedAt, leasedAt.Add(time.Duration(g.days)*24*time.Hour)).Scan(&turnID)
+ (SELECT custom_title FROM conversation_turns WHERE api_key_id=$1 AND thread_id=$3 AND expires_at>now() AND custom_title IS NOT NULL AND prompt_object LIKE 'history/v1/%/qa/%' ORDER BY id DESC LIMIT 1)) RETURNING id`, g.key, g.scope, a.thread, a.match, obj, title, a.status, a.ungrouped, size, leasedAt, expires).Scan(&turnID)
 	if err != nil {
 		return err
 	}

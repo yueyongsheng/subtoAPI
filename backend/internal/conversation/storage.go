@@ -140,6 +140,7 @@ func New(cfg *config.Config) *Service {
 		// Exclude blocks reserved by the OS. Compare before display rounding.
 		return 100 * float64(u.Used) / float64(u.Used+u.Free), nil
 	})
+	s.loadHandovers(root)
 	s.start()
 	return s
 }

@@ -77,6 +77,69 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 describe('Conversation history', () => {
+  it('shows real unlinked activity and refreshes an empty day into a resumed turn', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const key = { ...keys[0], recording: true }
+      api.settings.mockResolvedValue({ ...policy, keys: [key] })
+      const now = new Date().toISOString()
+      const initial = {
+        total: 0, items: [], requests: 0, turns: 0, cost: 0, other_cost: 3,
+        unlinked_requests: 27, last_request_at: now,
+        diagnostic: { reason: 'unmatched', at: now, child_at: now }
+      }
+      api.search.mockResolvedValueOnce(initial).mockImplementation(async (f: HistoryFilter) => {
+        const p = page(11, !!f.thread)
+        Object.assign(p.items[0], {
+          title: '', status: 'running', missing_prompt: true, prompt: '', answer: ''
+        })
+        return p
+      })
+      view = render()
+      await flushPromises()
+      expect(view.text()).toContain('27 次请求未关联')
+      expect(view.text()).toContain('未匹配到已保存的提问')
+      expect(view.text()).not.toContain(history.empty)
+      expect(view.find('article').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(30000)
+      await flushPromises()
+      expect(view.get('article').text()).toContain('原提问未保存')
+      expect(view.get('article').text()).toContain('执行中')
+      expect(view.text()).toContain('接续任务')
+      api.search.mockImplementation(async (f: HistoryFilter) => {
+        const p = page(11, !!f.thread)
+        Object.assign(p.items[0], { title: '', missing_prompt: true, prompt: '' })
+        return p
+      })
+      await vi.advanceTimersByTimeAsync(30000)
+      await flushPromises()
+      expect(view.get('article').text()).toContain('<strong>answer</strong>')
+      expect(view.get('article').text()).toContain('原提问未保存')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not poll empty results after stopping or leak an owner diagnostic to a viewer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      api.settings.mockResolvedValue({ ...policy, keys: [{ ...keys[0], owner: false }] })
+      const now = new Date().toISOString()
+      api.search.mockResolvedValue({
+        total: 0, items: [], unlinked_requests: 15, last_request_at: now,
+        diagnostic: { reason: 'unmatched', at: now }, requests: 0, turns: 0, cost: 0
+      })
+      view = render()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(65000)
+      expect(view.text()).not.toContain('15 次请求未关联')
+      expect(view.text()).not.toContain('未匹配到已保存的提问')
+      expect(api.search).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('shows a single text pair and skips incomplete steps from an older server', async () => {
     const data = page(11, true)
     for (const status of ['pending', 'partial', 'complete']) {

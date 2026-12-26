@@ -1,6 +1,12 @@
 import { apiClient } from './client'
 
+export interface HistoryDiagnostic {
+  reason?: string
+  at?: string
+  child_at?: string
+}
 export interface HistoryKey {
+  diagnostic?: HistoryDiagnostic
   id: number
   name: string
   owner: boolean
@@ -46,6 +52,7 @@ export interface HistoryItem {
   id: number
   thread: string
   title: string
+  missing_prompt?: boolean
   prompt?: string
   answer?: string
   at: string
@@ -66,6 +73,9 @@ export interface HistoryPage {
   requests: number
   cost: number
   other_cost?: number
+  unlinked_requests?: number
+  last_request_at?: string
+  diagnostic?: HistoryDiagnostic
 }
 export interface ThreadSummary {
   thread: string

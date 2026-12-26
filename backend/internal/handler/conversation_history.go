@@ -45,6 +45,7 @@ func (h *OpenAIGatewayHandler) beginHistory(c *gin.Context, owner, key int64, bo
 		return nil
 	}
 	if c.GetHeader("x-openai-subagent") != "" || c.GetHeader("x-codex-parent-thread-id") != "" || conversation.ChildTaskMetadata(c.GetHeader("x-codex-turn-metadata")) {
+		h.history.NoteChild(owner, key)
 		return nil
 	}
 	return h.history.BeginLive(owner, key, service.ExtractClientSessionID(c), c.GetHeader("x-codex-turn-metadata"), body, started)

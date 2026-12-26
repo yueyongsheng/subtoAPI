@@ -3,6 +3,7 @@ import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import HistoryDiagnostic from '@/components/common/HistoryDiagnostic.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -131,6 +132,7 @@ async function query(page = 1, keep = '') {
     list.value = result
     const item = result.items.find((x) => x.thread === keep) || result.items[0]
     if (item) void open(item)
+    else scheduleEmpty(job)
   } catch (e) {
     if (!job.signal.aborted) failed(e)
   } finally {
@@ -159,8 +161,8 @@ async function open(row: HistoryItem, page = 1, all = false) {
       .filter(
         (item) =>
           item.status === 'unavailable' ||
-          (unfinished(item.status) && item.prompt) ||
-          (['complete', 'truncated'].includes(item.status) && item.prompt && item.answer)
+          (unfinished(item.status) && (item.prompt || item.missing_prompt)) ||
+          (['complete', 'truncated'].includes(item.status) && (item.prompt || item.missing_prompt) && item.answer)
       )
       .reverse()
     detail.value = data
@@ -176,6 +178,35 @@ async function open(row: HistoryItem, page = 1, all = false) {
       scheduleUpdate(job)
     }
   }
+}
+// Watch today's empty first page without fetching or decrypting old messages.
+function watchEmpty() {
+  const f = filter.value
+  return !!(
+    f && f.page === 1 && !f.keyword && !f.to_time && f.to === today() &&
+    f.key_id === key.value?.id && key.value.recording && !guard.value && list.value?.total === 0
+  )
+}
+function scheduleEmpty(job: AbortController) {
+  clearTimeout(poll)
+  if (job.signal.aborted || !watchEmpty()) return
+  poll = setTimeout(async () => {
+    if (job.signal.aborted || !watchEmpty() || !filter.value) return
+    if (document.visibilityState === 'hidden' || modal.value || saving.value) {
+      scheduleEmpty(job)
+      return
+    }
+    try {
+      const result = await historyApi.search({ ...filter.value }, job.signal)
+      if (job.signal.aborted || modal.value || saving.value || !watchEmpty()) return
+      list.value = result
+      if (result.items.length) void open(result.items[0])
+    } catch (e) {
+      if (!job.signal.aborted && (e as { status?: number }).status === 403) failed(e)
+    } finally {
+      if (!job.signal.aborted && watchEmpty()) scheduleEmpty(job)
+    }
+  }, 30000)
 }
 // Poll only the visible list while a turn is open. Bucket reads are needed
 // only for a new turn or when an answer becomes available.
@@ -452,10 +483,23 @@ onUnmounted(() => {
             >{{ t('history.openUsage') }} ↗</RouterLink
           >
         </div>
-        <div v-if="list && !list.total" class="card p-10 text-center">
+        <section
+          v-if="key.owner && list?.unlinked_requests && list.last_request_at"
+          class="card space-y-2 px-5 py-4 text-sm"
+          role="status"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-semibold">{{ t('history.unlinked', { n: list.unlinked_requests }) }}</h3>
+            <span class="muted">{{ t('history.lastUse', { time: format(list.last_request_at) }) }}</span>
+          </div>
+          <HistoryDiagnostic v-if="list.diagnostic" :value="list.diagnostic" />
+          <p v-if="!list.total" class="muted">{{ t('history.noArchivedText') }}</p>
+          <p v-if="watchEmpty()" class="muted">{{ t('history.autoCheck') }}</p>
+        </section>
+        <div v-else-if="list && !list.total" class="card p-10 text-center">
           <Icon name="chatBubble" class="mx-auto mb-3 text-primary-500" size="lg" />
           <h3 class="font-semibold">{{ t('history.missing') }}</h3>
-          <p class="muted mt-1">{{ t('history.empty') }}</p>
+          <p class="muted mt-1">{{ t(watchEmpty() ? 'history.autoCheck' : 'history.empty') }}</p>
         </div>
         <div
           v-if="list?.total && filter"
@@ -479,7 +523,7 @@ onUnmounted(() => {
                 :aria-pressed="item.thread === selected?.thread"
                 @click="open(item)"
               >
-                <strong class="line-clamp-2 break-words font-medium">{{ item.title }}</strong>
+                <strong class="line-clamp-2 break-words font-medium">{{ item.title || t('history.resumed') }}</strong>
                 <div class="muted mt-1.5 flex flex-wrap justify-between gap-1">
                   <span>{{ format(item.at).slice(5) }}</span
                   ><span>{{ money(item.cost) }}</span>
@@ -506,7 +550,7 @@ onUnmounted(() => {
               class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-5 py-4 dark:border-dark-600"
             >
               <div class="min-w-0">
-                <h2 class="break-words font-semibold">{{ selected.title }}</h2>
+                <h2 class="break-words font-semibold">{{ selected.title || t('history.resumed') }}</h2>
                 <p v-if="key.owner" class="muted mt-1">{{ t('history.threadRef', { id: selected.thread.slice(0, 12) }) }} · {{ t('history.askAdmin') }}</p>
               </div>
               <div v-if="key.owner" class="flex gap-3 text-xs">
@@ -553,8 +597,11 @@ onUnmounted(() => {
                       >{{ t('history.' + item.status) }}</span
                     >
                   </div>
+                  <p v-if="item.missing_prompt" class="rounded-xl bg-gray-50 px-4 py-3 text-sm text-gray-600 dark:bg-dark-700 dark:text-gray-300">
+                    {{ t('history.missingPrompt') }}
+                  </p>
                   <div
-                    v-if="item.prompt"
+                    v-else-if="item.prompt"
                     class="rounded-xl bg-primary-50 px-4 py-3 dark:bg-primary-900/20"
                   >
                     <h3 class="mb-1 text-xs font-semibold text-primary-700 dark:text-primary-300">
