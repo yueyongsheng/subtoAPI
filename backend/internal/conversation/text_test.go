@@ -203,3 +203,25 @@ data: {"type":"response.completed","response":{}}
 		require.Nil(t, tap.Finish())
 	}
 }
+
+func TestLocalImageDiagnosticIsNotAQuestion(t *testing.T) {
+	s, _ := sandbox(t)
+	const problem = "Codex could not read the local image at `missing.png`: file not found (os error 2)"
+	const second = "Codex could not read the local image at `-`: 系统找不到指定的文件。 (os error 2)"
+	part := func(text string) map[string]string { return map[string]string{"type": "input_text", "text": text} }
+	input := func(parts ...map[string]string) string {
+		raw, err := json.Marshal(parts)
+		require.NoError(t, err)
+		return `{"input":[{"role":"user","content":` + string(raw) + `}]}`
+	}
+	body := input(part(`<image name=[Image #1] path="sample.png">`), map[string]string{"type": "input_image"}, part("</image>"), part(problem), part(second), part("图片是什么颜色？"))
+	a := collect(t, s, 11, "session", body, stream("绿色"), "image-request")
+	require.Equal(t, "图片是什么颜色？", a.prompt)
+	require.Equal(t, "绿色", a.answer)
+	require.Nil(t, s.Begin(1, 11, "session", []byte(input(part(problem))), time.Now()))
+	for _, q := range []string{"怎么处理这个提示？" + problem, problem + "\n请解释", "Codex could not read the local image at which step?", "## My request:\n请解释 " + problem} {
+		got := collect(t, s, 11, "session", input(part(q)), stream(problem), "request")
+		require.Equal(t, strings.TrimPrefix(q, "## My request:\n"), got.prompt)
+		require.Equal(t, problem, got.answer)
+	}
+}

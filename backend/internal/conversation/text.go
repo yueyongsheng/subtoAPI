@@ -105,6 +105,17 @@ func replyText(text string) string {
 	return text
 }
 
+// Codex emits failed local attachments as standalone input_text parts. Only
+// discard the generated one-line diagnostic, leaving user quotes and replies alone.
+func localImageDiagnostic(text string) bool {
+	rest, ok := strings.CutPrefix(text, "Codex could not read the local image at `")
+	if !ok || strings.ContainsAny(rest, "\r\n") {
+		return false
+	}
+	_, reason, found := strings.Cut(rest, "`: ")
+	return found && reason != ""
+}
+
 func textOf(item gjson.Result, kind string) (string, bool) {
 	content := item.Get("content")
 	var b strings.Builder
@@ -129,7 +140,10 @@ func textOf(item gjson.Result, kind string) (string, bool) {
 	} else if content.IsArray() {
 		content.ForEach(func(_, v gjson.Result) bool {
 			if v.Get("type").Str == kind {
-				add(v.Get("text").Str)
+				text := v.Get("text").Str
+				if kind != "input_text" || !localImageDiagnostic(text) {
+					add(text)
+				}
 			}
 			return !cut
 		})
