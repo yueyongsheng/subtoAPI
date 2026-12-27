@@ -62,6 +62,7 @@ type issue struct {
 	at    time.Time
 }
 type Service struct {
+	finals            map[string]finalReceipt // owned exclusively by the serial archive worker
 	observed          sync.Map
 	handovers         []handover
 	recent            sync.Map // key ID -> issue; no user text, errors or object names
@@ -418,7 +419,11 @@ func (s *Service) store(ctx context.Context, a candidate) error {
 		return s.insert(ctx, a, []string{})
 	}
 	if a.opening != nil || a.continuation {
-		return s.advance(ctx, a)
+		err := s.advance(ctx, a)
+		if err == nil {
+			s.rememberFinal(a)
+		}
+		return err
 	}
 	if a.prompt == "" || a.request == "" {
 		return ErrDenied

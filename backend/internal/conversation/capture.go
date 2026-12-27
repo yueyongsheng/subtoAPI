@@ -49,6 +49,8 @@ func clip(v string, max int) string {
 }
 
 type candidate struct {
+	root                                       int64
+	finished                                   time.Time
 	missingPrompt                              bool
 	freshUnclear                               bool
 	opening                                    *opening
@@ -132,6 +134,7 @@ func (s *Service) input(g grant, session, metadata string, body []byte, started 
 	if turn != "" && !a.ungrouped {
 		a.match = s.digest("codex-turn", a.thread, turn)
 		a.stable, a.identified = true, true
+		a.root = rootStart(metadata, bodyMeta, session, turn)
 		_, attested := s.handoverStart(a)
 		if !attested && !hasState && prev == "" && input.IsArray() && (lastKind == "other" || (lastKind == "human" && passiveContext(lastUser))) {
 			if first, fresh := freshUserStart(session, turn, metadata, bodyMeta, started); fresh {
@@ -180,7 +183,7 @@ func (s *Service) input(g grant, session, metadata string, body []byte, started 
 				return a, false
 			}
 			a.continuation = true
-			if lastUser.Exists() && startFields(metadata, session, turn, true) && !localImageDiagnostic(text) {
+			if lastUser.Exists() && (a.root != 0 || startFields(metadata, session, turn, true)) && !localImageDiagnostic(text) {
 				a.supplement = strings.Clone(text)
 			} else {
 				a.cut = false
@@ -423,6 +426,7 @@ func (t *Tap) Finish() func(string) {
 	}
 	if t.exchange != nil {
 		t.exchange.settled = true
+		a.finished = time.Now()
 	}
 	s := t.s
 	return func(id string) {

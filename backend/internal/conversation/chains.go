@@ -33,13 +33,17 @@ func (s *Service) lookupTurn(ctx context.Context, a candidate) (activeTurn, erro
  FROM conversation_turns t JOIN conversation_keys k ON k.api_key_id=t.api_key_id
  WHERE t.api_key_id=$1 AND t.scope=$2 AND t.thread_id=$3 AND k.user_id=$4 AND k.generation=$5
  AND k.recording AND k.allowed AND k.scope=t.scope AND k.consent_at<=t.created_at
- AND (t.status IN ('running','running_cut') OR ($7 AND $10 AND t.status='interrupted')) AND t.expires_at>now()
+ AND (t.status IN ('running','running_cut') OR ($7 AND $10 AND t.status='interrupted')
+ OR ($11<>'' AND t.status='complete' AND EXISTS (
+ SELECT 1 FROM conversation_requests prev JOIN usage_logs u ON u.api_key_id=prev.api_key_id AND u.request_id=prev.request_id
+ WHERE prev.turn_id=t.id AND prev.api_key_id=$1 AND prev.response_ref=$11 AND u.user_id=$4)
+ AND NOT EXISTS (SELECT 1 FROM conversation_turns newer WHERE newer.api_key_id=$1 AND newer.thread_id=$3 AND newer.id>t.id))) AND t.expires_at>now()
  AND (NOT $10 OR $8='' OR NOT EXISTS (
    SELECT 1 FROM conversation_requests conflict WHERE conflict.api_key_id=$1 AND conflict.response_ref=$8 AND conflict.turn_id<>t.id))
  AND CASE WHEN $6::bigint>0 THEN t.id=$6
           WHEN $7::boolean OR $8='' THEN t.match_id=$9
           ELSE EXISTS (SELECT 1 FROM conversation_requests r WHERE r.turn_id=t.id AND r.api_key_id=$1 AND r.response_ref=$8) END
- LIMIT 2`, g.key, g.scope, a.thread, g.owner, g.generation, id, a.stable, a.previous, a.match, a.continuation || a.status == "usage")
+ LIMIT 2`, g.key, g.scope, a.thread, g.owner, g.generation, id, a.stable, a.previous, a.match, a.continuation || a.status == "usage", s.racingResponse(a))
 	if err != nil {
 		return row, err
 	}
@@ -92,7 +96,7 @@ func (s *Service) advance(ctx context.Context, a candidate) error {
 			return ErrDenied
 		}
 	case "pending":
-		if status == "interrupted" {
+		if status == "interrupted" || status == "complete" {
 			status = "running"
 		}
 	case "interrupted":
@@ -178,7 +182,7 @@ func (s *Service) revisedRecord(ctx context.Context, t activeTurn, a candidate) 
 		return nil, 0, false, err
 	}
 	var value record
-	if json.Unmarshal(plain, &value) != nil || (value.Prompt == "" && !value.MissingPrompt) || value.Answer != "" {
+	if json.Unmarshal(plain, &value) != nil || (value.Prompt == "" && !value.MissingPrompt) || (value.Answer != "") != (t.status == "complete") {
 		return nil, 0, false, ErrDenied
 	}
 	old := value.Prompt
@@ -203,6 +207,10 @@ func (s *Service) revisedRecord(ctx context.Context, t activeTurn, a candidate) 
 				}
 			}
 		}
+	}
+	// A replay or an addition which could not fit cannot supersede an answer.
+	if t.status == "complete" && (value.Prompt == old || s.racingResponse(a) == "") {
+		return nil, 0, false, ErrDenied
 	}
 	if a.answer == "" && value.Prompt == old {
 		return nil, 0, cut, nil
