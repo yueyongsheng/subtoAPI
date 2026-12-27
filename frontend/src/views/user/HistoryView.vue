@@ -21,15 +21,19 @@ const route = useRoute()
 const auth = useAuthStore()
 const app = useAppStore()
 const policy = ref<HistoryPolicy>()
-const today = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
-const initial = () => ({
-  from: today(),
-  to: today(),
-  from_time: '',
-  to_time: '',
-  keyword: '',
-  model: ''
-})
+const beijingNow = () => Date.now() + 8 * 3600000
+const day = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+const wholeDay = { from_time: '00:00', to_time: '23:59' }
+function initial(days = 7) {
+  const now = beijingNow()
+  return {
+    from: day(now - (days - 1) * 86400000),
+    to: day(now),
+    ...wholeDay,
+    keyword: '',
+    model: ''
+  }
+}
 const draft = reactive({ ...initial(), key_id: Number(route.query.key) || 0 })
 const key = computed(() => policy.value?.keys.find((k) => k.id === draft.key_id))
 const filter = ref<HistoryFilter>()
@@ -45,7 +49,6 @@ const saving = ref(false)
 const error = ref('')
 const modal = ref<'' | 'rename' | 'settings'>('')
 const name = ref('')
-const money = (n: number) => '$' + n.toFixed(8).replace(/0{1,6}$/, '')
 const formatSecond = (value: string) =>
   new Date(value).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' })
 const format = (value: string) => formatSecond(value).slice(0, 16)
@@ -68,21 +71,15 @@ const summary = computed(() => {
   return [
     ['threads', data.total],
     ['turns', data.turns],
-    ['requests', data.requests],
-    ['cost', money(data.cost)],
-    ...(data.other_cost === undefined ? [] : [['other', money(data.other_cost)]])
+    ['requests', data.requests]
   ]
 })
-let listJob: AbortController | undefined
-let readJob: AbortController | undefined
-let revision = 0
-let expiry: ReturnType<typeof setTimeout> | undefined
-let poll: ReturnType<typeof setTimeout> | undefined
+const updatedAt = ref('')
 const unfinished = (status: string) => ['running', 'waiting', 'interrupted'].includes(status)
+let job: AbortController | undefined
+let expiry: ReturnType<typeof setTimeout> | undefined
+
 function clearDetail() {
-  clearTimeout(poll)
-  readJob?.abort()
-  clearTimeout(expiry)
   detail.value = undefined
   selected.value = undefined
   reading.value = false
@@ -90,189 +87,155 @@ function clearDetail() {
   name.value = ''
 }
 function clear() {
-  revision++
-  listJob?.abort()
-  loading.value = false
+  job?.abort()
+  clearTimeout(expiry)
   clearDetail()
+  loading.value = false
   list.value = undefined
+  updatedAt.value = ''
   error.value = ''
 }
 function failed(e: unknown) {
-  if ((e as { status?: number }).status === 403) {
+  const status = (e as { status?: number }).status
+  if (status === 401 || status === 403) {
     clear()
     policy.value = undefined
   }
   error.value = (e as Error).message || t('history.error')
 }
-async function refresh() {
-  clear()
-  const stamp = revision
-  loading.value = true
-  try {
-    const p = await historyApi.settings()
-    if (stamp !== revision) return
-    policy.value = p
-    if (!key.value) draft.key_id = p.keys[0]?.id || 0
-    if (key.value) await query()
-  } catch (e) {
-    if (stamp === revision) failed(e)
-  } finally {
-    if (stamp === revision) loading.value = false
+
+// Retain results in this component only. Expiry invalidates the snapshot locally,
+// even after a background tab's timers have been suspended.
+function checkExpiry() {
+  clearTimeout(expiry)
+  const visible = [...(list.value?.items || []), ...(detail.value?.items || [])]
+  if (!visible.length) return
+  const remaining = Math.min(...visible.map(i => Date.parse(i.expires))) - Date.now()
+  if (!Number.isFinite(remaining) || remaining <= 0) {
+    clear()
+    error.value = t('history.expired')
+    return
   }
+  expiry = setTimeout(checkExpiry, Math.min(2147483647, remaining))
 }
-async function query(page = 1, keep = '') {
-  const params = page === 1 && !keep ? { ...draft, page } : { ...filter.value!, page }
-  clear()
-  if (!key.value) return
-  filter.value = params
-  loading.value = true
-  const job = (listJob = new AbortController())
-  try {
-    const result = await historyApi.search(params, job.signal)
-    if (job.signal.aborted) return
-    list.value = result
-    const item = result.items.find((x) => x.thread === keep) || result.items[0]
-    if (item) void open(item)
-    else scheduleEmpty(job)
-  } catch (e) {
-    if (!job.signal.aborted) failed(e)
-  } finally {
-    if (!job.signal.aborted) loading.value = false
+
+// An empty page after a deletion or expiry has no pager. Retry page one once.
+async function searchPage(params: HistoryFilter, signal: AbortSignal) {
+  const result = await historyApi.search(params, signal)
+  if (!signal.aborted && params.page > 1 && !result.items.length) {
+    return { data: await historyApi.search({ ...params, page: 1 }, signal), page: 1 }
   }
+  return { data: result, page: params.page }
 }
+async function readTurns(
+  params: HistoryFilter,
+  row: HistoryItem,
+  page: number,
+  all: boolean,
+  signal: AbortSignal
+) {
+  const request = { ...params, keyword: '', thread: row.thread, page }
+  if (all) Object.assign(request, initial(31))
+  const result = await searchPage(request, signal)
+  const { data } = result
+  // Older servers may still return intermediate tool steps during a rolling update.
+  const items = data.items
+    .filter(
+      (item) =>
+        item.status === 'unavailable' ||
+        (unfinished(item.status) && (item.prompt || item.missing_prompt)) ||
+        (['complete', 'truncated'].includes(item.status) && (item.prompt || item.missing_prompt) && item.answer)
+    )
+    .reverse()
+  return { page: result.page, data: { ...data, items } }
+}
+
 async function open(row: HistoryItem, page = 1, all = false) {
-  if (!filter.value) return
+  if (!filter.value || loading.value) return
+  job?.abort()
+  const { signal } = (job = new AbortController())
   clearDetail()
   selected.value = row
   full.value = all
   detailPage.value = page
   reading.value = true
   error.value = ''
-  const job = (readJob = new AbortController())
-  const params = { ...filter.value, keyword: '', thread: row.thread, page }
-  if (all)
-    Object.assign(params, initial(), {
-      from: new Date(Date.now() + 8 * 3600000 - 30 * 86400000).toISOString().slice(0, 10)
-    })
+  checkExpiry()
   try {
-    const data = await historyApi.search(params, job.signal)
-    if (job.signal.aborted) return
-    // Older servers may still return intermediate tool steps during a rolling update.
-    data.items = data.items
-      .filter(
-        (item) =>
-          item.status === 'unavailable' ||
-          (unfinished(item.status) && (item.prompt || item.missing_prompt)) ||
-          (['complete', 'truncated'].includes(item.status) && (item.prompt || item.missing_prompt) && item.answer)
-      )
-      .reverse()
-    detail.value = data
-    if (data.items.length) {
-      const nextExpiry = Math.min(...data.items.map((i) => Date.parse(i.expires))) - Date.now()
-      expiry = setTimeout(() => void refresh(), Math.max(1000, Math.min(2147483647, nextExpiry)))
-    }
+    const result = await readTurns(filter.value, row, page, all, signal)
+    if (signal.aborted) return
+    detailPage.value = result.page
+    detail.value = result.data
+    checkExpiry()
   } catch (e) {
-    if (!job.signal.aborted) failed(e)
+    if (!signal.aborted) failed(e)
   } finally {
-    if (!job.signal.aborted) {
-      reading.value = false
-      scheduleUpdate(job)
-    }
+    if (!signal.aborted) reading.value = false
   }
 }
-// Watch today's empty first page without fetching or decrypting old messages.
-function watchToday() {
-  const f = filter.value
-  return !!(
-    f && f.page === 1 && !f.keyword && !f.to_time && f.to === today() &&
-    f.key_id === key.value?.id && key.value.recording && !guard.value
-  )
+
+// Refresh reuses the last submitted filters, never a half-edited search form.
+function refresh() {
+  return load(filter.value ? { ...filter.value } : { ...draft, page: 1 }, true)
 }
-function watchEmpty() {
-  return watchToday() && list.value?.total === 0
+function query(page?: number) {
+  return load(page && filter.value ? { ...filter.value, page } : { ...draft, page: 1 }, false)
 }
-function scheduleEmpty(job: AbortController) {
-  clearTimeout(poll)
-  if (job.signal.aborted || !watchEmpty()) return
-  poll = setTimeout(async () => {
-    if (job.signal.aborted || !watchEmpty() || !filter.value) return
-    if (document.visibilityState === 'hidden' || modal.value || saving.value) {
-      scheduleEmpty(job)
-      return
-    }
-    try {
-      const result = await historyApi.search({ ...filter.value }, job.signal)
-      if (job.signal.aborted || modal.value || saving.value || !watchEmpty()) return
-      list.value = result
-      if (result.items.length) void open(result.items[0])
-    } catch (e) {
-      if (!job.signal.aborted && (e as { status?: number }).status === 403) failed(e)
-    } finally {
-      if (!job.signal.aborted && watchEmpty()) scheduleEmpty(job)
-    }
-  }, 30000)
-}
-// Interrupted streams can resume on the same turn. Keep today's visible
-// list current, without reloading unchanged answers from object storage.
-function scheduleUpdate(job: AbortController) {
-  clearTimeout(poll)
-  if (
-    job.signal.aborted ||
-    !list.value ||
-    (!watchToday() && !list.value.items.some((i) => ['running', 'waiting'].includes(i.status)))
-  ) return
-  const active = list.value.items.some((i) =>
-    i.status === 'running' || (i.status === 'interrupted' && Date.parse(i.at) >= Date.now() - 120000)
-  )
-  const delay = active ? 30000 : 120000
-  poll = setTimeout(async () => {
-    if (job.signal.aborted || !filter.value || !selected.value) return
-    if (document.visibilityState === 'hidden' || modal.value || saving.value) {
-      scheduleUpdate(job)
-      return
-    }
-    try {
-      // Avoid repeated full-text decryption during a keyword search.
-      const params = { ...filter.value }
-      if (params.keyword) {
-        params.keyword = ''
-        params.thread = selected.value.thread
-        params.page = detailPage.value
-        const detailResult = await historyApi.search(params, job.signal)
-        if (!job.signal.aborted && !modal.value && !saving.value && detailResult.items.some(
-          (i) => detail.value?.items.some((old) => old.id === i.id && old.status !== i.status)
-        )) void query(filter.value!.page, selected.value!.thread)
+async function load(params: HistoryFilter, refreshCurrent: boolean): Promise<void> {
+  const previous = refreshCurrent ? selected.value : undefined
+  if (!refreshCurrent) clear()
+  job?.abort()
+  const { signal } = (job = new AbortController())
+  loading.value = true
+  error.value = ''
+  try {
+    if (refreshCurrent) {
+      const prior = key.value
+      const p = await historyApi.settings()
+      if (signal.aborted) return
+      policy.value = p
+      if (!key.value && !previous && !filter.value) draft.key_id = p.keys[0]?.id || 0
+      if (!key.value) {
+        clear()
+        filter.value = undefined
+        error.value = t('history.accessChanged')
         return
       }
-      const result = await historyApi.search(params, job.signal)
-      if (job.signal.aborted) return
-      if (modal.value || saving.value) return
-      const prev = selected.value
-      const next = result.items.find((i) => i.thread === prev.thread)
-      list.value = result
-      if (!next) {
-        clearDetail()
-        if (result.items.length) void open(result.items[0])
-        else if (listJob) scheduleEmpty(listJob)
-      } else {
-        selected.value = next
-        if (
-          prev.status !== next.status ||
-          prev.open_turns !== next.open_turns ||
-          prev.turns !== next.turns ||
-          prev.id !== next.id
-        ) {
-          void open(next, detailPage.value, full.value)
-        } else if (!full.value && next.turns === 1 && detail.value?.items[0]?.id === next.id) {
-          Object.assign(detail.value.items[0], next)
-        }
+      params.key_id = key.value.id
+      if (prior && (prior.generation !== key.value.generation || prior.owner !== key.value.owner)) {
+        // A stale response must never be retained under a different grant.
+        return load({ ...params, page: 1 }, false)
       }
-    } catch (e) {
-      if (!job.signal.aborted && (e as { status?: number }).status === 403) failed(e)
-    } finally {
-      if (!job.signal.aborted) scheduleUpdate(job)
     }
-  }, delay)
+    if (!key.value) return
+    filter.value = params
+    const latest = await searchPage(params, signal)
+    if (signal.aborted) return
+    const row = latest.data.items.find(i => i.thread === previous?.thread) || latest.data.items[0]
+    const same = row && row.thread === previous?.thread
+    const page = same ? detailPage.value : 1
+    const all = same ? full.value : false
+    // Keep the existing DOM and scroll containers until both reads succeed.
+    const turns = row && previous ? await readTurns(params, row, page, all, signal) : undefined
+    if (signal.aborted) return
+    filter.value = { ...params, page: latest.page }
+    list.value = latest.data
+    updatedAt.value = formatSecond(new Date().toISOString())
+    if (!row) clearDetail()
+    else if (turns) {
+      selected.value = row
+      detail.value = turns.data
+      full.value = all
+      detailPage.value = turns.page
+    }
+    loading.value = false
+    checkExpiry()
+    if (row && !previous && !signal.aborted) void open(row)
+  } catch (e) {
+    if (!signal.aborted) failed(e)
+  } finally {
+    if (!signal.aborted) loading.value = false
+  }
 }
 function dialog(action: typeof modal.value) {
   name.value = action === 'rename' ? selected.value?.title || '' : ''
@@ -280,8 +243,7 @@ function dialog(action: typeof modal.value) {
 }
 function toggleRange() {
   narrow.value = !narrow.value
-  draft.from_time = ''
-  draft.to_time = ''
+  Object.assign(draft, wholeDay)
 }
 function reset() {
   narrow.value = false
@@ -291,44 +253,49 @@ function reset() {
 async function save(action: 'start' | 'settings' | 'rename' | '' = modal.value) {
   const active = key.value
   const row = selected.value
+  const userId = auth.user?.id
+  const sameAccount = () => key.value?.id === active?.id && auth.user?.id === userId
   if (saving.value || !active?.owner || !action) return
   if (action === 'start' && (active.recording || guard.value)) return
   if (action === 'settings' && !active.recording) return
   saving.value = true
   try {
-    if (action === 'settings' || action === 'start') policy.value = await historyApi.toggle(active, action === 'start')
-    else if (row && action === 'rename')
+    if (action === 'settings' || action === 'start') {
+      const result = await historyApi.toggle(active, action === 'start')
+      if (!sameAccount()) return
+      policy.value = result
+    } else if (row && action === 'rename') {
       await historyApi.rename(active.id, row.thread, name.value.trim())
-    else return
+      if (!sameAccount()) return
+    } else return
     app.showSuccess(t('history.confirmed'))
     modal.value = ''
-    if (action === 'rename') await query(filter.value?.page || 1, row?.thread)
-    else await refresh()
+    await refresh()
   } catch (e) {
+    if (!sameAccount()) return
     modal.value = ''
     failed(e)
   } finally {
     saving.value = false
   }
 }
-function onVisible() {
-  if (document.visibilityState === 'visible' && policy.value && !modal.value) void refresh()
-}
 watch(
   [() => auth.user?.id, () => auth.user?.conversation_history],
   () => {
     clear()
     policy.value = undefined
+    filter.value = undefined
+    Object.assign(draft, initial(), { key_id: 0 })
     if (auth.user?.conversation_history) void refresh()
   }
 )
 onMounted(() => {
   void refresh()
-  document.addEventListener('visibilitychange', onVisible)
+  document.addEventListener('visibilitychange', checkExpiry)
 })
 onUnmounted(() => {
   clear()
-  document.removeEventListener('visibilitychange', onVisible)
+  document.removeEventListener('visibilitychange', checkExpiry)
 })
 </script>
 
@@ -349,6 +316,7 @@ onUnmounted(() => {
               <label class="sr-only" for="history-key">{{ t('history.key') }}</label>
               <select
                 id="history-key"
+                :disabled="saving"
                 v-model.number="draft.key_id"
                 class="input max-w-full font-semibold sm:w-64"
                 @change="reset"
@@ -421,7 +389,7 @@ onUnmounted(() => {
                   v-model="draft.to"
                   required
                   :min="draft.from"
-                  :max="today()"
+                  :max="day(beijingNow())"
               /></label>
               <label
                 >{{ t('history.model')
@@ -472,15 +440,24 @@ onUnmounted(() => {
             </div>
           </form>
         </section>
-        <div v-if="list" class="card flex flex-wrap gap-y-4 py-4">
-          <div v-for="[label, value] in summary" :key="label" class="min-w-[9rem] flex-1 px-5">
-            <p class="muted">{{ t('history.' + label) }}</p>
-            <p
-              class="mt-1 text-lg font-semibold tabular-nums"
-              :class="{ 'text-primary-600 dark:text-primary-400': label === 'cost' }"
+        <div v-if="list" class="card flex flex-wrap items-center gap-4 p-4 sm:px-5" :aria-busy="loading">
+          <div class="grid flex-1 basis-full grid-cols-3 gap-2 sm:basis-80">
+            <div v-for="[label, value] in summary" :key="label">
+              <p class="muted">{{ t('history.' + label) }}</p>
+              <p class="mt-1 text-lg font-semibold tabular-nums">{{ value }}</p>
+            </div>
+          </div>
+          <div class="flex w-full items-center justify-between gap-2 sm:w-auto sm:gap-3">
+            <span class="muted tabular-nums" role="status">{{ t('history.updated', { time: updatedAt }) }}</span>
+            <button
+              class="btn btn-secondary shrink-0 gap-2"
+              type="button"
+              :disabled="loading || reading || saving"
+              @click="refresh"
             >
-              {{ value }}
-            </p>
+              <Icon name="refresh" size="sm" :class="{ 'animate-spin': loading }" />
+              {{ t('history.refresh') }}
+            </button>
           </div>
         </div>
         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -512,12 +489,11 @@ onUnmounted(() => {
           </p>
           <HistoryDiagnostic v-if="list.diagnostic" :value="list.diagnostic" />
           <p v-if="!list.total && list.before_recording_requests !== list.unlinked_requests" class="muted">{{ t('history.noArchivedText') }}</p>
-          <p v-if="watchEmpty()" class="muted">{{ t('history.autoCheck') }}</p>
         </section>
         <div v-else-if="list && !list.total" class="card p-10 text-center">
           <Icon name="chatBubble" class="mx-auto mb-3 text-primary-500" size="lg" />
           <h3 class="font-semibold">{{ t('history.missing') }}</h3>
-          <p class="muted mt-1">{{ t(watchEmpty() ? 'history.autoCheck' : 'history.empty') }}</p>
+          <p class="muted mt-1">{{ t('history.empty') }}</p>
         </div>
         <div
           v-if="list?.total && filter"
@@ -542,10 +518,7 @@ onUnmounted(() => {
                 @click="open(item)"
               >
                 <strong class="line-clamp-2 break-words font-medium">{{ item.title || t('history.resumed') }}</strong>
-                <div class="muted mt-1.5 flex flex-wrap justify-between gap-1">
-                  <span>{{ format(item.at).slice(5) }}</span
-                  ><span>{{ money(item.cost) }}</span>
-                </div>
+                <p class="muted mt-1.5">{{ format(item.at).slice(5) }}</p>
                 <p class="muted mt-1">
                   {{ t('history.detail', { turns: item.turns, requests: item.requests }) }}
                   <span v-if="item.ungrouped || item.status !== 'complete'" class="text-amber-600"
@@ -607,7 +580,7 @@ onUnmounted(() => {
                     <time>{{ format(item.at) }}</time
                     ><span class="break-all">{{ item.model }}</span
                     ><span
-                      >{{ t('history.requests') }} {{ item.requests }} · {{ money(item.cost) }}</span
+                      >{{ t('history.requests') }} {{ item.requests }}</span
                     >
                     <span v-if="item.pending">{{ t('history.linking', { n: item.pending }) }}</span><span
                       v-if="item.status !== 'complete' && !unfinished(item.status)"
@@ -695,7 +668,7 @@ onUnmounted(() => {
           </template>
         </BaseDialog>
       </template>
-      <p v-if="loading" class="card muted p-6 text-center" role="status">{{ t('history.loading') }}</p>
+      <p v-if="loading && !list" class="card muted p-6 text-center" role="status">{{ t('history.loading') }}</p>
     </div>
   </AppLayout>
 </template>

@@ -68,6 +68,9 @@ function render() {
   })
 }
 let view: ReturnType<typeof render>
+function click(label: string) {
+  return view.findAll('button').find(b => b.text() === label)!.trigger('click')
+}
 beforeEach(() => {
   api.settings.mockResolvedValue(policy)
   api.search.mockImplementation(async (f: HistoryFilter) => page(f.key_id, !!f.thread))
@@ -77,7 +80,95 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 describe('Conversation history', () => {
-  it('shows real unlinked activity and refreshes an empty day into a resumed turn', async () => {
+  it('starts and resets to seven whole Beijing days, including the last minute across a year boundary', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-31T16:01:02Z'))
+      view = render()
+      await flushPromises()
+      const week = { from: '2026-12-26', to: '2027-01-01', from_time: '00:00', to_time: '23:59' }
+      expect(api.search.mock.calls[0][0]).toMatchObject(week)
+      await click(history.range)
+      expect(view.findAll('input[type=time]').map(el => (el.element as HTMLInputElement).value)).toEqual(['00:00', '23:59'])
+      await view.get('input[type=time]').setValue('01:00')
+      await click(history.reset)
+      await flushPromises()
+      expect(api.search.mock.calls[2][0]).toMatchObject(week)
+      await view.get('#history-key').setValue('12')
+      await flushPromises()
+      expect(api.search.mock.calls[4][0]).toMatchObject({ ...week, key_id: 12 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows counts without monetary totals, conversation prices or individual charges', async () => {
+    api.search.mockResolvedValueOnce({ ...page(11, false), cost: 8.54, other_cost: 12.34 })
+    view = render()
+    await flushPromises()
+    expect(view.text()).toContain(history.turns)
+    expect(view.get('article').text()).toContain(history.requests)
+    expect(view.text()).not.toMatch(/关联费用|8[.]54|12[.]34|0[.]02|[$]/)
+    expect(view.find('router-link-stub').exists()).toBe(true)
+  })
+
+  it('keeps a scrolled conversation, its pages and its range when returning, until explicitly refreshed', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-27T01:02:03Z'))
+      const b = 'b'.repeat(64)
+      api.settings.mockResolvedValue({ ...policy, keys: [{ ...keys[0], recording: true }] })
+      api.search.mockImplementation(async (f: HistoryFilter) => {
+        const p = page(f.thread === b ? 22 : 11, !!f.thread)
+        p.total = 26
+        if (f.thread) p.items[0].thread = f.thread
+        else p.items.push({ ...p.items[0], title: 'Topic 22', id: 22, thread: b })
+        return p
+      })
+      view = render()
+      await flushPromises()
+      await view.get('aside .pager button:last-child').trigger('click')
+      await flushPromises()
+      await view.findAll('aside button[aria-pressed]')[1].trigger('click')
+      await flushPromises()
+      await click(history.context)
+      await flushPromises()
+      await view.get('section .pager button:first-child').trigger('click')
+      await flushPromises()
+      await view.get('input[type=search]').setValue('not submitted')
+      const listBox = view.get('aside .overflow-y-auto').element
+      const textBox = view.get('article').element.parentElement!
+      listBox.scrollTop = 55
+      textBox.scrollTop = 123
+      expect(view.text()).toContain('2026-12-27 09:02:03')
+      api.search.mockClear()
+      api.settings.mockClear()
+      for (let n = 0; n < 3; n++) {
+        document.dispatchEvent(new Event('visibilitychange'))
+        await flushPromises()
+      }
+      await vi.advanceTimersByTimeAsync(180000)
+      expect(api.search).not.toHaveBeenCalled()
+      expect(api.settings).not.toHaveBeenCalled()
+      expect(view.text()).toContain('question 22')
+      await click(history.refresh)
+      await flushPromises()
+      expect(api.search).toHaveBeenCalledTimes(2)
+      expect(api.search.mock.calls[0][0]).toMatchObject({ key_id: 11, page: 2, keyword: '', from: '2026-12-21' })
+      expect(api.search.mock.calls[1][0]).toMatchObject({ thread: b, page: 2, keyword: '', from: '2026-11-27' })
+      expect(view.text()).toContain(history.matched)
+      expect(view.text()).toContain('2026-12-27 09:05:03')
+      expect(view.get('aside .overflow-y-auto').element.scrollTop).toBe(55)
+      expect(view.get('article').element.parentElement!.scrollTop).toBe(123)
+      await view.get('form').trigger('submit')
+      await flushPromises()
+      expect(api.search.mock.calls[2][0]).toMatchObject({ keyword: 'not submitted', page: 1 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps an empty result stable until refresh and then shows a resumed turn', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const key = { ...keys[0], recording: true, consented_at: '2026-12-26T14:35:13Z' }
@@ -104,7 +195,9 @@ describe('Conversation history', () => {
       expect(view.text()).toContain('未匹配到已保存的提问')
       expect(view.text()).not.toContain(history.empty)
       expect(view.find('article').exists()).toBe(false)
-      await vi.advanceTimersByTimeAsync(30000)
+      await vi.advanceTimersByTimeAsync(120000)
+      expect(api.search).toHaveBeenCalledTimes(1)
+      await click(history.refresh)
       await flushPromises()
       expect(view.get('article').text()).toContain('原提问未保存')
       expect(view.get('article').text()).toContain('执行中')
@@ -114,7 +207,9 @@ describe('Conversation history', () => {
         Object.assign(p.items[0], { title: '', missing_prompt: true, prompt: '' })
         return p
       })
-      await vi.advanceTimersByTimeAsync(30000)
+      await vi.advanceTimersByTimeAsync(120000)
+      expect(api.search).toHaveBeenCalledTimes(3)
+      await click(history.refresh)
       await flushPromises()
       expect(view.get('article').text()).toContain('<strong>answer</strong>')
       expect(view.get('article').text()).toContain('原提问未保存')
@@ -123,7 +218,7 @@ describe('Conversation history', () => {
     }
   })
 
-  it('picks up an interrupted task again without loading unchanged answers', async () => {
+  it('lets the user decide when to refresh an interrupted or completed turn', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       api.settings.mockResolvedValue({ ...policy, keys: [{ ...keys[0], recording: true }] })
@@ -138,17 +233,21 @@ describe('Conversation history', () => {
       expect(view.get('article').text()).toContain('未收到完整答复')
       expect(view.get('article').text()).not.toContain('<strong>answer</strong>')
       status = 'running'
-      await vi.advanceTimersByTimeAsync(30000)
+      await vi.advanceTimersByTimeAsync(120000)
+      expect(api.search).toHaveBeenCalledTimes(2)
+      await click(history.refresh)
       await flushPromises()
       expect(view.get('article').text()).toContain('执行中')
       status = 'complete'
-      await vi.advanceTimersByTimeAsync(30000)
+      await vi.advanceTimersByTimeAsync(120000)
+      expect(api.search).toHaveBeenCalledTimes(4)
+      await click(history.refresh)
       await flushPromises()
       expect(view.get('article').text()).toContain('<strong>answer</strong>')
       await vi.advanceTimersByTimeAsync(120000)
       await flushPromises()
       expect(api.search.mock.calls.filter(([f]) => f.thread)).toHaveLength(3)
-      expect(api.search.mock.calls.filter(([f]) => !f.thread)).toHaveLength(4)
+      expect(api.search.mock.calls.filter(([f]) => !f.thread)).toHaveLength(3)
     } finally {
       vi.useRealTimers()
     }
@@ -196,7 +295,7 @@ describe('Conversation history', () => {
     expect(view.text()).not.toContain(history.noReply)
   })
 
-  it('shows the question immediately, hides intermediate output and refreshes the final answer', async () => {
+  it('keeps running answers pending until a manual refresh and hides intermediate output', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const summary = page(11, false)
@@ -209,7 +308,9 @@ describe('Conversation history', () => {
       expect(view.get('article').text()).toContain('执行中')
       expect(view.get('article').text()).toContain('question 11')
       expect(view.text()).not.toContain('never show progress')
-      await vi.advanceTimersByTimeAsync(30000)
+      await vi.advanceTimersByTimeAsync(120000)
+      expect(api.search).toHaveBeenCalledTimes(2)
+      await click(history.refresh)
       await flushPromises()
       expect(view.get('article').text()).toContain('<strong>answer</strong>')
       expect(view.text()).not.toContain('执行中')
@@ -220,13 +321,13 @@ describe('Conversation history', () => {
     }
   })
 
-  it('requests one key and date, displays text safely, and offers one-click consent', async () => {
+  it('requests one key for the Beijing week, displays text safely, and offers one-click consent', async () => {
     view = render()
     await flushPromises()
     const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
     expect(api.search.mock.calls[0][0]).toMatchObject({
       key_id: 11,
-      from: today,
+      from: new Date(Date.now() + 8 * 3600000 - 6 * 86400000).toISOString().slice(0, 10),
       to: today,
       page: 1
     })
@@ -323,6 +424,91 @@ describe('Conversation history', () => {
     expect(view.text()).toContain('question 11')
     for (const label of ['记录设置', '重命名', '删除会话']) expect(view.text()).not.toContain(label)
   })
+  it('drops expired results locally without a network request, including after sleep', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      view = render()
+      await flushPromises()
+      expect(view.text()).toContain('question 11')
+      await vi.advanceTimersByTimeAsync(600001)
+      expect(view.text()).not.toContain('question 11')
+      expect(view.text()).not.toContain('Topic 11')
+      expect(view.text()).toContain(history.expired)
+      expect(api.search).toHaveBeenCalledTimes(2)
+      await click(history.retry)
+      await flushPromises()
+      expect(view.text()).toContain('question 11')
+      vi.setSystemTime(Date.now() + 700000)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(view.text()).not.toContain('question 11')
+      expect(api.search).toHaveBeenCalledTimes(4)
+      expect(api.settings).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('preserves a snapshot on a network error but drops it when key access changes', async () => {
+    view = render()
+    await flushPromises()
+    api.search.mockRejectedValueOnce(new Error('offline'))
+    await click(history.refresh)
+    await flushPromises()
+    expect(view.get('[role=alert]').text()).toContain('offline')
+    expect(view.text()).toContain('question 11')
+    api.settings.mockResolvedValueOnce({ ...policy, keys: [keys[1]] })
+    await click(history.retry)
+    await flushPromises()
+    expect(view.text()).not.toContain('Topic 11')
+    expect(view.text()).not.toContain('question 11')
+    expect(view.text()).not.toContain('question 12')
+    expect(api.search).toHaveBeenCalledTimes(3)
+  })
+
+  it('drops old messages before fetching a changed grant even if the new search fails', async () => {
+    view = render()
+    await flushPromises()
+    api.settings.mockResolvedValueOnce({ ...policy, keys: [{ ...keys[0], generation: 4 }] })
+    api.search.mockRejectedValueOnce(new Error('offline'))
+    await click(history.refresh)
+    await flushPromises()
+    expect(view.text()).not.toContain('Topic 11')
+    expect(view.text()).not.toContain('question 11')
+    expect(view.get('[role=alert]').text()).toContain('offline')
+  })
+
+  it('recovers when the previously selected conversation page no longer exists', async () => {
+    const first = { ...page(11, false), total: 24 }
+    const second = { ...page(12, false), total: 24 }
+    api.search.mockResolvedValueOnce(first).mockResolvedValueOnce(page(11, true))
+      .mockResolvedValueOnce(second).mockResolvedValueOnce(page(12, true))
+      .mockResolvedValueOnce({ ...page(11, false), total: 0, items: [] })
+    view = render()
+    await flushPromises()
+    await click(history.older)
+    await flushPromises()
+    expect(view.text()).toContain('question 12')
+    await click(history.refresh)
+    await flushPromises()
+    expect(view.text()).toContain('question 11')
+    expect(api.search.mock.calls[5][0].page).toBe(1)
+  })
+
+  it('does not restore an old result when changing keys mid-refresh', async () => {
+    view = render()
+    await flushPromises()
+    let finish!: (value: typeof policy) => void
+    api.settings.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await click(history.refresh)
+    await view.get('#history-key').setValue('12')
+    await flushPromises()
+    finish(policy)
+    await flushPromises()
+    expect(view.text()).toContain('question 12')
+    expect(view.text()).not.toContain('question 11')
+  })
+
   it('clears a stale list if access is revoked during a read', async () => {
     api.search.mockResolvedValueOnce(page(11, false)).mockRejectedValueOnce({ status: 403 })
     view = render()
