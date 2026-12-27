@@ -102,6 +102,17 @@ export const historyApi = {
       })
     ).data
   },
+  async models(
+    { key_id, from, to, from_time, to_time }: Pick<HistoryFilter, 'key_id' | 'from' | 'to' | 'from_time' | 'to_time'>,
+    signal?: AbortSignal
+  ) {
+    const { data } = await apiClient.post<{ models?: string[] }>(
+      '/history/search',
+      { key_id, from, to, from_time, to_time, page: 1, models_only: true },
+      { signal }
+    )
+    return data.models ?? []
+  },
   async search(params: HistoryFilter, signal?: AbortSignal) {
     return (await apiClient.post<HistoryPage>('/history/search', params, { signal })).data
   },

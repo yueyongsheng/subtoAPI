@@ -1,9 +1,25 @@
 import { describe, expect, it, vi } from 'vitest'
 import { historyApi, type HistoryPolicy } from '../history'
-const client = vi.hoisted(() => ({ put: vi.fn(), delete: vi.fn() }))
+const client = vi.hoisted(() => ({ post: vi.fn(), put: vi.fn(), delete: vi.fn() }))
 vi.mock('../client', () => ({ apiClient: client }))
 
 describe('History policy transport', () => {
+  it('requests model names with the key and time window only', async () => {
+    const { signal } = new AbortController()
+    const draft = {
+      key_id: 11, from: '2026-12-21', to: '2026-12-27', from_time: '09:00', to_time: '17:59',
+      keyword: 'draft text', model: 'previous', thread: 'example', page: 4
+    }
+    client.post.mockResolvedValueOnce({ data: { models: ['alpha', 'beta'] } })
+    expect(await historyApi.models(draft, signal)).toEqual(['alpha', 'beta'])
+    expect(client.post).toHaveBeenCalledWith('/history/search', {
+      key_id: 11, from: '2026-12-21', to: '2026-12-27', from_time: '09:00', to_time: '17:59',
+      page: 1, models_only: true
+    }, { signal })
+    client.post.mockResolvedValueOnce({ data: { items: [] } })
+    expect(await historyApi.models(draft, signal)).toEqual([])
+  })
+
   it('only sends explicit starts on eligible keys and skips retired credentials', async () => {
     client.put.mockResolvedValueOnce({ data: {} })
     const key = {

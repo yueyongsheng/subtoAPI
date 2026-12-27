@@ -46,6 +46,8 @@ export default {
   to: '结束日期',
   model: '模型',
   all: '全部模型',
+  noModels: '所选时段暂无已关联的模型',
+  modelsError: '模型加载失败，请重新展开重试',
   keyword: '关键词',
   searchHint: '搜索标题、提问或回复',
   find: '查询',

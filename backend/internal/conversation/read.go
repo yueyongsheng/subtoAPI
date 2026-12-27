@@ -21,15 +21,16 @@ const pageSize = 20
 const searchLimit = 50
 
 type Filter struct {
-	Key      int64  `json:"key_id"`
-	From     string `json:"from"`
-	FromTime string `json:"from_time"`
-	ToTime   string `json:"to_time"`
-	To       string `json:"to"`
-	Thread   string `json:"thread"`
-	Model    string `json:"model"`
-	Keyword  string `json:"keyword"`
-	Page     int    `json:"page"`
+	Key        int64  `json:"key_id"`
+	From       string `json:"from"`
+	FromTime   string `json:"from_time"`
+	ToTime     string `json:"to_time"`
+	To         string `json:"to"`
+	Thread     string `json:"thread"`
+	Model      string `json:"model"`
+	Keyword    string `json:"keyword"`
+	Page       int    `json:"page"`
+	ModelsOnly bool   `json:"models_only,omitempty"`
 }
 type Row struct {
 	MissingPrompt bool      `json:"missing_prompt,omitempty"`
@@ -50,6 +51,7 @@ type Row struct {
 	Cost          float64   `json:"cost"`
 }
 type Page struct {
+	Models          []string    `json:"models,omitempty"`
 	BeforeRecording int         `json:"before_recording_requests,omitempty"`
 	Unlinked        int         `json:"unlinked_requests,omitempty"`
 	LastRequest     *time.Time  `json:"last_request_at,omitempty"`
@@ -127,11 +129,21 @@ func (s *Service) body(ctx context.Context, prompt, reply string) (record, error
 // requests nor charges. Determine idle state independently of date filters.
 // Keep lookups correlated (OFFSET 0 / LIMIT 1) so PostgreSQL uses the
 // turn and request indexes instead of hashing all rows for a busy key.
-const matching = `WITH events AS (
- SELECT r.turn_id,u.created_at AS activity,u.id AS billed,u.actual_cost AS cost,
+const billedEvents = ` SELECT r.turn_id,u.created_at AS activity,u.id AS billed,u.actual_cost AS cost,
  COALESCE(NULLIF(u.requested_model,''),u.model) AS model, false AS unbilled
  FROM usage_logs u JOIN conversation_requests r ON r.api_key_id=u.api_key_id AND r.request_id=u.request_id
- WHERE u.api_key_id=$1 AND u.user_id=$2 AND u.created_at>=$4 AND u.created_at<$5
+ WHERE u.api_key_id=$1 AND u.user_id=$2 AND u.created_at>=$4 AND u.created_at<$5`
+const visibleTurn = ` WHERE id=e.turn_id AND status IN ('complete','truncated','running','running_cut','interrupted') AND api_key_id=$1 AND ($3::bigint=0 OR scope=$3) AND expires_at>now()`
+
+// Options use the same linked requests and turn visibility as search, before
+// filtering by model, keyword, thread or page. Never split display labels.
+const modelOptions = `WITH events AS (` + billedEvents + `)
+ SELECT DISTINCT e.model FROM events e JOIN LATERAL (
+ SELECT 1 FROM conversation_turns` + visibleTurn + ` LIMIT 1
+ ) t ON true WHERE e.model <> '' AND octet_length(e.model) <= 150
+ ORDER BY e.model`
+
+const matching = `WITH events AS (` + billedEvents + `
  AND ($6='' OR COALESCE(NULLIF(u.requested_model,''),u.model)=$6)
  UNION ALL
  SELECT t.id,t.created_at,NULL,NULL,NULL,true FROM conversation_turns t
@@ -148,7 +160,7 @@ const matching = `WITH events AS (
  string_agg(DISTINCT e.model,', ') AS models,t.created_at,t.status,t.renamed
  FROM events e JOIN LATERAL (
  SELECT id,thread_id,created_at,status,custom_title IS NOT NULL AS renamed FROM conversation_turns
- WHERE id=e.turn_id AND status IN ('complete','truncated','running','running_cut','interrupted') AND api_key_id=$1 AND ($3::bigint=0 OR scope=$3) AND expires_at>now()
+` + visibleTurn + `
  AND ($7='' OR thread_id=$7) AND ($8::text[] IS NULL OR thread_id=ANY($8)) LIMIT 1
  ) t ON true
  GROUP BY t.id,t.thread_id,t.created_at,t.status,t.renamed
@@ -272,11 +284,41 @@ func (s *Service) Search(ctx context.Context, user int64, f Filter) (Page, error
 	if err != nil {
 		return page, err
 	}
-	scope := access.scope
-	if access.owner == user {
+	page, err = s.searchPage(ctx, user, f, access, from, to)
+	if err != nil {
+		return Page{}, err
+	}
+	// Recheck permission and expiry after remote I/O. A concurrently deleted turn cannot leak via a slow GET.
+	if current, e := s.access(ctx, user, f.Key); e != nil || current != access {
+		return Page{}, ErrDenied
+	}
+	for _, item := range page.Items {
+		if !item.Expires.After(time.Now()) {
+			return Page{}, errUnavailable
+		}
+	}
+	return page, nil
+}
+
+func (s *Service) searchPage(ctx context.Context, user int64, f Filter, grant access, from, to time.Time) (Page, error) {
+	page := Page{Items: []Row{}}
+	scope := grant.scope
+	if grant.owner == user {
 		scope = 0
 	}
-	args := []any{f.Key, access.owner, scope, from, to, strings.TrimSpace(f.Model), f.Thread, nil}
+	args := []any{f.Key, grant.owner, scope, from, to}
+	if f.ModelsOnly {
+		err := s.scanMatches(ctx, modelOptions, args, func(rows *sql.Rows) error {
+			var model string
+			if err := rows.Scan(&model); err != nil {
+				return err
+			}
+			page.Models = append(page.Models, model)
+			return nil
+		})
+		return page, err
+	}
+	args = append(args, strings.TrimSpace(f.Model), f.Thread, nil)
 	term := strings.ToLower(strings.TrimSpace(f.Keyword))
 	if term != "" {
 		hits, err := s.matches(ctx, f.Key, args, term)
@@ -304,7 +346,7 @@ func (s *Service) Search(ctx context.Context, user int64, f Filter) (Page, error
  JOIN conversation_turns f ON f.id=g.first_id LEFT JOIN conversation_turns c ON c.id=g.custom_id
  ORDER BY g.activity DESC,t.id DESC`
 	var refs [][2]string
-	err = s.scanMatches(ctx, query, append(args, (f.Page-1)*pageSize), func(rows *sql.Rows) error {
+	err := s.scanMatches(ctx, query, append(args, (f.Page-1)*pageSize), func(rows *sql.Rows) error {
 		var item Row
 		var title []byte
 		var names [2]string
@@ -343,7 +385,7 @@ func (s *Service) Search(ctx context.Context, user int64, f Filter) (Page, error
 		if err := group.Wait(); err != nil {
 			return Page{}, err
 		}
-	} else if user == access.owner && term == "" {
+	} else if user == grant.owner && term == "" {
 		var total float64
 		var n int
 		err = s.db.QueryRowContext(ctx, `SELECT COALESCE(sum(actual_cost),0), count(*), max(created_at),
@@ -360,16 +402,7 @@ func (s *Service) Search(ctx context.Context, user int64, f Filter) (Page, error
 		page.Unlinked = max(0, n-page.Requests)
 		page.BeforeRecording = min(page.BeforeRecording, page.Unlinked)
 		if args[5] == "" {
-			page.Diagnostic = s.diagnostic(f.Key, access.scope, access.generation, from, to)
-		}
-	}
-	// Recheck permission and expiry after remote I/O. A concurrently deleted turn cannot leak via a slow GET.
-	if current, e := s.access(ctx, user, f.Key); e != nil || current != access {
-		return Page{}, ErrDenied
-	}
-	for _, item := range page.Items {
-		if !item.Expires.After(time.Now()) {
-			return Page{}, errUnavailable
+			page.Diagnostic = s.diagnostic(f.Key, grant.scope, grant.generation, from, to)
 		}
 	}
 	return page, nil

@@ -165,6 +165,7 @@ interface Emits {
   (e: 'update:modelValue', value: string | number | boolean | null): void
   (e: 'change', value: string | number | boolean | null, option: SelectOption | null): void
   (e: 'search', query: string): void
+  (e: 'open'): void
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -193,7 +194,13 @@ const optionsListRef = ref<HTMLElement | null>(null)
 const dropdownPosition = ref<'bottom' | 'top'>('bottom')
 const triggerRect = ref<DOMRect | null>(null)
 const dropdownViewportPadding = 8
+const dropdownGap = 4
 const dropdownMinimumWidth = 200
+
+function availableHeight(rect: DOMRect, position: 'top' | 'bottom') {
+  const space = position === 'top' ? rect.top : window.innerHeight - rect.bottom
+  return Math.max(0, Math.floor(space - dropdownGap - dropdownViewportPadding))
+}
 
 // i18n placeholders
 const placeholderText = computed(() => props.placeholder ?? t('common.selectOption'))
@@ -229,13 +236,14 @@ const dropdownStyle = computed(() => {
     left: `${left}px`,
     minWidth: `${minWidth}px`,
     maxWidth: `${availableWidth}px`,
+    maxHeight: `${availableHeight(rect, dropdownPosition.value)}px`,
     zIndex: '100000020'
   }
 
   if (dropdownPosition.value === 'top') {
-    style.bottom = `${window.innerHeight - rect.top + 4}px`
+    style.bottom = `${window.innerHeight - rect.top + dropdownGap}px`
   } else {
-    style.top = `${rect.bottom + 4}px`
+    style.top = `${rect.bottom + dropdownGap}px`
   }
 
   return style
@@ -359,10 +367,11 @@ const calculateDropdownPosition = () => {
   nextTick(() => {
     if (!dropdownRef.value || !triggerRect.value) return
     const dropdownHeight = dropdownRef.value.offsetHeight || 240
-    const spaceBelow = window.innerHeight - triggerRect.value.bottom
-    const spaceAbove = triggerRect.value.top
+    const spaceBelow = availableHeight(triggerRect.value, 'bottom')
+    const spaceAbove = availableHeight(triggerRect.value, 'top')
 
-    if (spaceBelow < dropdownHeight && spaceAbove > dropdownHeight) {
+    // The menu can already be capped by max-height when we measure it.
+    if (spaceBelow <= dropdownHeight && spaceAbove > spaceBelow) {
       dropdownPosition.value = 'top'
     } else {
       dropdownPosition.value = 'bottom'
@@ -381,6 +390,7 @@ watch(() => props.disabled, (disabled) => {
 
 watch(isOpen, (open) => {
   if (open) {
+    emit('open')
     calculateDropdownPosition()
     // Reset focused index to current selection or first item
     if (filteredOptions.value.length === 0) {
@@ -559,7 +569,7 @@ onUnmounted(() => {
 
 <style>
 .select-dropdown-portal {
-  @apply w-max min-w-[200px];
+  @apply flex w-max min-w-[200px] flex-col;
   @apply bg-white dark:bg-dark-800;
   @apply rounded-xl;
   @apply border border-gray-200 dark:border-dark-700;
@@ -569,7 +579,7 @@ onUnmounted(() => {
 }
 
 .select-dropdown-portal .select-search {
-  @apply flex items-center gap-2 px-3 py-2;
+  @apply flex shrink-0 items-center gap-2 px-3 py-2;
   @apply border-b border-gray-100 dark:border-dark-700;
 }
 

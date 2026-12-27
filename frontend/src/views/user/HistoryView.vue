@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import HistoryDiagnostic from '@/components/common/HistoryDiagnostic.vue'
+import Select, { type SelectOption } from '@/components/common/Select.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -79,6 +80,50 @@ const unfinished = (status: string) => ['running', 'waiting', 'interrupted'].inc
 let job: AbortController | undefined
 let expiry: ReturnType<typeof setTimeout> | undefined
 
+// Options belong to the editable time window, independently of the submitted results.
+const modelRange = computed(() => ({
+  key_id: draft.key_id,
+  from: draft.from,
+  to: draft.to,
+  from_time: draft.from_time,
+  to_time: draft.to_time
+}))
+const models = ref<string[]>()
+const modelLoading = ref(false)
+const modelError = ref(false)
+let modelJob: AbortController | undefined
+const modelOptions = computed<SelectOption[]>(() => {
+  const all = { value: '', label: t('history.all') }
+  if (models.value?.length) return [all, ...models.value.map(value => ({ value, label: value }))]
+  if (!models.value && !modelLoading.value && !modelError.value) return [all]
+  const hint = modelLoading.value ? 'history.loading' : modelError.value ? 'history.modelsError' : 'history.noModels'
+  return [all, { value: null, label: t(hint), disabled: true }]
+})
+function clearModels() {
+  modelJob?.abort()
+  models.value = undefined
+  modelLoading.value = false
+  modelError.value = false
+}
+watch(modelRange, clearModels, { flush: 'sync' })
+async function loadModels() {
+  if (!key.value || modelLoading.value || models.value) return
+  const { signal } = (modelJob = new AbortController())
+  modelLoading.value = true
+  modelError.value = false
+  try {
+    const names = await historyApi.models(modelRange.value, signal)
+    if (!signal.aborted) models.value = names
+  } catch (e) {
+    if (signal.aborted) return
+    const status = (e as { status?: number }).status
+    if (status === 401 || status === 403) failed(e)
+    else modelError.value = true
+  } finally {
+    if (!signal.aborted) modelLoading.value = false
+  }
+}
+
 function clearDetail() {
   detail.value = undefined
   selected.value = undefined
@@ -87,6 +132,7 @@ function clearDetail() {
   name.value = ''
 }
 function clear() {
+  clearModels()
   job?.abort()
   clearTimeout(expiry)
   clearDetail()
@@ -184,6 +230,7 @@ function query(page?: number) {
 async function load(params: HistoryFilter, refreshCurrent: boolean): Promise<void> {
   const previous = refreshCurrent ? selected.value : undefined
   if (!refreshCurrent) clear()
+  else clearModels()
   job?.abort()
   const { signal } = (job = new AbortController())
   loading.value = true
@@ -391,15 +438,21 @@ onUnmounted(() => {
                   :min="draft.from"
                   :max="day(beijingNow())"
               /></label>
-              <label
-                >{{ t('history.model')
-                }}<input
-                  class="input mt-1"
-                  type="text"
-                  v-model.trim="draft.model"
-                  :placeholder="t('history.all')"
-                  maxlength="100"
-              /></label>
+              <div class="min-w-0">
+                <label for="history-model">{{ t('history.model') }}</label>
+                <Select
+                  id="history-model"
+                  v-model="draft.model"
+                  class="mt-1"
+                  :aria-label="t('history.model')"
+                  :placeholder="draft.model || t('history.all')"
+                  :options="modelOptions"
+                  :loading="modelLoading"
+                  :disabled="loading"
+                  searchable
+                  @open="loadModels"
+                />
+              </div>
               <label
                 >{{ t('history.keyword')
                 }}<input

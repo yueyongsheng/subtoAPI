@@ -47,6 +47,8 @@ export default {
   to: 'End date',
   model: 'Model',
   all: 'All models',
+  noModels: 'No linked models in this time range',
+  modelsError: 'Could not load models. Reopen to retry.',
   keyword: 'Keyword',
   searchHint: 'Title, question or answer',
   find: 'Search',

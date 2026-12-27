@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import HistoryView from '../HistoryView.vue'
 import history from '@/i18n/locales/zh/history'
+import common from '@/i18n/locales/zh/common'
 import type { HistoryFilter, HistoryPage } from '@/api/history'
 const api = vi.hoisted(() => ({
   settings: vi.fn(),
   search: vi.fn(),
+  models: vi.fn(),
   toggle: vi.fn(),
   rename: vi.fn()
 }))
@@ -57,7 +59,7 @@ function page(key: number, detail: boolean): HistoryPage {
 function render() {
   return mount(HistoryView, {
     global: {
-      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { history } } })],
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { history, ...common } } })],
       stubs: {
         AppLayout: { template: '<main><slot/></main>' },
         Icon: true,
@@ -73,13 +75,97 @@ function click(label: string) {
 }
 beforeEach(() => {
   api.settings.mockResolvedValue(policy)
+  api.models.mockResolvedValue(['alpha', 'beta'])
   api.search.mockImplementation(async (f: HistoryFilter) => page(f.key_id, !!f.thread))
 })
 afterEach(() => {
   view.unmount()
   vi.resetAllMocks()
 })
+const modelOptions = () => Array.from(document.querySelectorAll('[role=option]'), el => el.textContent?.trim())
+async function openModels() {
+  await view.get('#history-model').trigger('click')
+  await flushPromises()
+}
+async function chooseModel(label: string) {
+  const el = Array.from(document.querySelectorAll('[role=option]')).find(o => o.textContent?.trim() === label)
+  expect(el).toBeTruthy()
+  await new DOMWrapper(el!).trigger('click')
+}
+
 describe('Conversation history', () => {
+  it('loads models on demand, searches locally and applies the choice only on submit', async () => {
+    view = render()
+    await flushPromises()
+    expect(view.get('#history-model').text()).toBe(history.all)
+    expect(api.models).not.toHaveBeenCalled()
+    await openModels()
+    expect(modelOptions()).toEqual([history.all, 'alpha', 'beta'])
+    await new DOMWrapper(document.querySelector<HTMLInputElement>('.select-search-input')!).setValue('BET')
+    expect(modelOptions()).toEqual(['beta'])
+    await chooseModel('beta')
+    expect(view.get('#history-model').text()).toBe('beta')
+    await openModels()
+    expect(modelOptions()).toEqual([history.all, 'alpha', 'beta'])
+    await chooseModel('beta')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(api.models).toHaveBeenCalledTimes(1)
+    expect(api.search).toHaveBeenCalledTimes(2)
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.search.mock.calls[2][0]).toMatchObject({ page: 1, model: 'beta' })
+    expect(api.search.mock.calls[3][0]).toMatchObject({ model: 'beta', thread: 'a'.repeat(64) })
+    await openModels()
+    await chooseModel(history.all)
+    await view.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.search.mock.calls[4][0].model).toBe('')
+  })
+
+  it('uses the edited minute window and keeps stale key responses out of the dropdown', async () => {
+    let finish!: (models: string[]) => void
+    api.models.mockResolvedValueOnce(['old']).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    view = render()
+    await flushPromises()
+    await view.get('#history-model').trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    await chooseModel('old')
+    await click(history.range)
+    await view.get('input[type=time]').setValue('08:15')
+    await openModels()
+    expect(api.models.mock.calls[1][0]).toMatchObject({ key_id: 11, from_time: '08:15', to_time: '23:59' })
+    expect(modelOptions()).not.toContain('old')
+    await view.get('#history-key').setValue('12')
+    await flushPromises()
+    expect(api.models.mock.calls[1][1].aborted).toBe(true)
+    await openModels()
+    finish(['stale'])
+    await flushPromises()
+    expect(view.get('#history-model').text()).toBe(history.all)
+    expect(modelOptions()).toEqual([history.all, 'alpha', 'beta'])
+    expect(api.models.mock.calls[2][0]).toMatchObject({ key_id: 12, from_time: '00:00' })
+  })
+
+  it('retries failed model reads, distinguishes empty results and clears history on revocation', async () => {
+    api.models.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([]).mockRejectedValueOnce({ status: 403 })
+    view = render()
+    await flushPromises()
+    await openModels()
+    expect(modelOptions()).toContain(history.modelsError)
+    expect(view.text()).toContain('question 11')
+    await chooseModel(history.all)
+    await openModels()
+    expect(modelOptions()).toContain(history.noModels)
+    await chooseModel(history.all)
+    await click(history.refresh)
+    await flushPromises()
+    await openModels()
+    expect(view.find('#history-model').exists()).toBe(false)
+    expect(view.text()).not.toContain('question 11')
+    expect(view.find('[role=alert]').exists()).toBe(true)
+  })
+
   it('starts and resets to seven whole Beijing days, including the last minute across a year boundary', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {

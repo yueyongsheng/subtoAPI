@@ -22,13 +22,13 @@ const setViewportWidth = (width: number) => {
   })
 }
 
-const mockTriggerRect = (left: number, width: number) => {
+const mockTriggerRect = (left: number, width: number, top = 20) => {
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
     x: left,
-    y: 20,
-    top: 20,
+    y: top,
+    top,
     right: left + width,
-    bottom: 60,
+    bottom: top + 40,
     left,
     width,
     height: 40,
@@ -66,6 +66,20 @@ afterEach(() => {
 })
 
 describe('Select dropdown viewport constraints', () => {
+  it('bounds late-arriving options to the space below the trigger', async () => {
+    mockTriggerRect(20, 160, 120)
+    const dropdown = await openSelect()
+    expect(dropdown?.style.maxHeight).toBe(`${window.innerHeight - 160 - 12}px`)
+  })
+
+  it('bounds menus above the trigger when there is little space below', async () => {
+    const top = window.innerHeight - 85
+    mockTriggerRect(20, 160, top)
+    const dropdown = await openSelect()
+    expect(dropdown?.style.bottom).toBe('89px')
+    expect(dropdown?.style.maxHeight).toBe(`${top - 12}px`)
+  })
+
   it('preserves the existing 200px minimum width when space is available', async () => {
     setViewportWidth(1024)
     mockTriggerRect(20, 80)
