@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // All continuity state is scoped to the original, unexpired grant. There is
@@ -60,13 +61,13 @@ func (s *Service) lookupTurn(ctx context.Context, a candidate) (activeTurn, erro
 	return row, nil
 }
 
-// Only a completed answer replaces the prompt object. Continue to expose the
-// old immutable snapshot to in-flight readers until its short deletion grace
+// An addition or final answer replaces the object atomically. Keep the
+// old immutable snapshot available to in-flight readers until its short deletion grace
 // elapses. No database transaction is open during a bucket operation.
 func (s *Service) advance(ctx context.Context, a candidate) error {
 	t, err := s.lookupTurn(ctx, a)
 	if errors.Is(err, errNoOpening) {
-		if a.status == "usage" {
+		if a.status == "usage" || a.supplement != "" {
 			return ErrDenied
 		}
 		return s.resume(ctx, a)
@@ -104,32 +105,35 @@ func (s *Service) advance(ctx context.Context, a candidate) error {
 		if t.status == "running_cut" {
 			status = "truncated"
 		}
-		if err = s.verify(ctx, s.db, a, requests, delta, false); err != nil {
-			return err
-		}
-		plain, e := s.fetch(ctx, t.object)
-		if e != nil {
-			return e
-		}
-		var value record
-		if e = json.Unmarshal(plain, &value); e != nil || (value.Prompt == "" && !value.MissingPrompt) || value.Answer != "" {
-			return ErrDenied
-		}
-		value.Answer = clip(redact(a.answer), maxText)
-		payload, e := json.Marshal(value)
-		if e != nil {
-			return e
-		}
-		delta += int64(len(payload) - len(plain))
-		if err = s.verify(ctx, s.db, a, requests, delta, false); err != nil {
-			return err
-		}
-		replacement, _, err = s.upload(ctx, a.grant, payload)
-		if err != nil {
-			return err
-		}
 	default:
 		return ErrDenied
+	}
+	if a.supplement != "" || a.status == "complete" || a.status == "truncated" {
+		if err = s.verify(ctx, s.db, a, requests, delta, false); err != nil {
+			return err
+		}
+		payload, change, cut, e := s.revisedRecord(ctx, t, a)
+		if e != nil {
+			return e
+		}
+		if cut {
+			switch status {
+			case "running":
+				status = "running_cut"
+			case "complete":
+				status = "truncated"
+			}
+		}
+		if payload != nil {
+			delta += change
+			if err = s.verify(ctx, s.db, a, requests, delta, false); err != nil {
+				return err
+			}
+			replacement, _, err = s.upload(ctx, a.grant, payload)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -164,6 +168,48 @@ func (s *Service) advance(ctx context.Context, a candidate) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// Keep the original title, expiry and text budget. A repeated user message
+// with a distinct receipt contributes usage but no duplicate text or upload.
+func (s *Service) revisedRecord(ctx context.Context, t activeTurn, a candidate) ([]byte, int64, bool, error) {
+	plain, err := s.fetch(ctx, t.object)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	var value record
+	if json.Unmarshal(plain, &value) != nil || (value.Prompt == "" && !value.MissingPrompt) || value.Answer != "" {
+		return nil, 0, false, ErrDenied
+	}
+	old := value.Prompt
+	cut := false
+	if addition := redact(a.supplement); addition != "" {
+		const separator = "\n\n【补充】\n"
+		// Compare whole messages, not substrings. A resumed turn can start
+		// with a supplement while keeping the missing-prompt notice.
+		current := separator + old
+		if value.MissingPrompt {
+			current = "\n\n" + old
+		}
+		if !strings.Contains(current+separator, separator+addition+separator) {
+			prefix := old + separator
+			if old == "" {
+				prefix = strings.TrimSpace(separator) + "\n"
+			}
+			cut = a.cut || len(prefix)+len(addition) > maxText
+			if len(prefix) < maxText {
+				if extra := clip(addition, maxText-len(prefix)); extra != "" {
+					value.Prompt = prefix + extra
+				}
+			}
+		}
+	}
+	if a.answer == "" && value.Prompt == old {
+		return nil, 0, cut, nil
+	}
+	value.Answer = clip(redact(a.answer), maxText)
+	payload, err := json.Marshal(value)
+	return payload, int64(len(payload) - len(plain)), cut, err
 }
 
 func attachObject(ctx context.Context, tx *sql.Tx, name string, id int64) error {

@@ -290,7 +290,7 @@ func (s *Service) begin(owner, key int64, session, metadata string, body []byte,
 	return &Tap{s: s, item: a}
 }
 func (a candidate) weight() int64 {
-	return int64(len(a.prompt) + len(a.answer) + len(a.request) + 1024)
+	return int64(len(a.prompt) + len(a.supplement) + len(a.answer) + len(a.request) + 1024)
 }
 func (s *Service) enqueue(a candidate) {
 	if s.queued.Add(a.weight()) <= queueLimit {
@@ -370,6 +370,23 @@ func (s *Service) verify(ctx context.Context, q rowQuery, a candidate, requests 
 	}
 	if err != nil {
 		return err
+	}
+	if a.supplement != "" {
+		// Check the gateway's actual receipt before reading an existing object
+		// and again under the write lock. A replay of an old bill is not consent.
+		if !a.stable || !a.continuation || a.ungrouped || a.opening != nil || a.request == "" {
+			return ErrDenied
+		}
+		var billed bool
+		err = q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM usage_logs
+ WHERE api_key_id=$1 AND user_id=$2 AND request_id=$3 AND created_at>=$4)`,
+			g.key, g.owner, a.request, a.started).Scan(&billed)
+		if err != nil {
+			return err
+		}
+		if !billed {
+			return ErrDenied
+		}
 	}
 	if a.missingPrompt {
 		var conflict bool

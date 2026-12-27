@@ -592,7 +592,7 @@ onUnmounted(() => {
                     {{ t('history.missingPrompt') }}
                   </p>
                   <div
-                    v-else-if="item.prompt"
+                    v-if="item.prompt"
                     class="rounded-xl bg-primary-50 px-4 py-3 dark:bg-primary-900/20"
                   >
                     <h3 class="mb-1 text-xs font-semibold text-primary-700 dark:text-primary-300">

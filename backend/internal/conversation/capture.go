@@ -56,7 +56,7 @@ type candidate struct {
 	grant                                      grant
 	started                                    time.Time
 	thread, match, previous, response, request string
-	prompt, answer, status                     string
+	prompt, supplement, answer, status         string
 	continuation, ungrouped, cut, identified   bool
 }
 
@@ -171,6 +171,22 @@ func (s *Service) input(g grant, session, metadata string, body []byte, started 
 		messageID = lastUser.Get("id").Str
 	}
 	if text != "" {
+		// A follow-up within a running turn must never open a second turn.
+		// Trust only the terminal explicit user message and consistent metadata.
+		if a.stable && hasState {
+			if (metadata != "" && !startFields(metadata, session, turn, false)) ||
+				(bodyMeta != "" && !startFields(bodyMeta, session, turn, false)) {
+				s.note(g, "unmatched")
+				return a, false
+			}
+			a.continuation = true
+			if lastUser.Exists() && startFields(metadata, session, turn, true) && !localImageDiagnostic(text) {
+				a.supplement = strings.Clone(text)
+			} else {
+				a.cut = false
+			}
+			return a, true
+		}
 		if !a.stable {
 			if messageID != "" {
 				a.match = s.digest("message-id", a.thread, messageID)

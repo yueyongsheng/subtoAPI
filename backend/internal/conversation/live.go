@@ -52,6 +52,7 @@ func (x *Exchange) Close() {
 	<-x.s.slots
 	if !x.settled {
 		a := x.item
+		a.supplement = "" // Only the billing callback may commit a user addition.
 		a.status = "interrupted"
 		x.s.enqueue(a)
 	}
@@ -59,7 +60,8 @@ func (x *Exchange) Close() {
 }
 
 // UsageOnly links a billed attempt whose delivered stream could not establish
-// a final answer. It cannot create a turn, save a fragment or mark it complete.
+// a final answer. It can carry a confirmed user addition but cannot create a
+// turn, save a partial answer or mark it complete.
 // Capture the immutable grant and identity before Close releases the exchange.
 func (x *Exchange) UsageOnly() func(string) {
 	if x == nil || x.s == nil || !x.item.stable || x.item.ungrouped || x.settled {

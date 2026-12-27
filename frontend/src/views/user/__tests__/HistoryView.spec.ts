@@ -204,7 +204,7 @@ describe('Conversation history', () => {
       expect(view.text()).toContain('接续任务')
       api.search.mockImplementation(async (f: HistoryFilter) => {
         const p = page(11, !!f.thread)
-        Object.assign(p.items[0], { title: '', missing_prompt: true, prompt: '' })
+        Object.assign(p.items[0], { title: '', missing_prompt: true, prompt: '【补充】 请附上日期' })
         return p
       })
       await vi.advanceTimersByTimeAsync(120000)
@@ -212,6 +212,7 @@ describe('Conversation history', () => {
       await click(history.refresh)
       await flushPromises()
       expect(view.get('article').text()).toContain('<strong>answer</strong>')
+      expect(view.get('article').text()).toContain('【补充】 请附上日期')
       expect(view.get('article').text()).toContain('原提问未保存')
     } finally {
       vi.useRealTimers()
