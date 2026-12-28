@@ -1899,6 +1899,11 @@ func (s *BillingService) getModelPricingAtOnce(model string, pricingAt time.Time
 		if litellmPricing != nil {
 			if litellmPricing.aliasTarget != "" {
 				model = litellmPricing.aliasTarget
+				if fixed, ok := yuexiangOpenAIModelPricing(canonicalizeOpenAIModelAliasSpelling(model)); ok {
+					pricing := *s.applyModelSpecificPricingPolicyEx(model, fixed, true, pricingAt)
+					pricing.aliasTarget = model
+					return &pricing, nil
+				}
 			}
 			// 启用 5m/1h 分类计费的条件：
 			// 1. 存在 1h 价格

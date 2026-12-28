@@ -377,10 +377,10 @@ func TestIntersectUpstreamModelMetadataIntersectsServiceTiersByID(t *testing.T) 
 func TestCodexMixedGroupKeepsSharedServiceTier(t *testing.T) {
 	newAccount := func(id int64, tiers string) Account {
 		account := Account{ID: id, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{
-			"base_url": "https://relay.example/v1", "model_mapping": map[string]any{"gpt-6-sol": "gpt-6-sol"},
+			"base_url": "https://relay.example/v1", "model_mapping": map[string]any{"gpt-6.2-sol": "gpt-6.2-sol"},
 		}}
 		account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
-			"gpt-6-sol": {CodexToolCapabilities: map[string]json.RawMessage{"service_tiers": json.RawMessage(tiers)}},
+			"gpt-6.2-sol": {CodexToolCapabilities: map[string]json.RawMessage{"service_tiers": json.RawMessage(tiers)}},
 		}})
 		return account
 	}
@@ -388,7 +388,7 @@ func TestCodexMixedGroupKeepsSharedServiceTier(t *testing.T) {
 		priority  = `{"id":"priority","name":"Fast","description":"Priority processing for lower latency."}`
 		ultrafast = `{"id":"ultrafast","name":"Ultrafast","description":"Ultra-low latency processing."}`
 	)
-	body, err := buildCodexModelsManifestForAccounts(PlatformOpenAI, []string{"gpt-6-sol"}, []Account{
+	body, err := buildCodexModelsManifestForAccounts(PlatformOpenAI, []string{"gpt-6.2-sol"}, []Account{
 		newAccount(1, `[`+priority+`,`+ultrafast+`]`),
 		newAccount(2, `[`+priority+`,`+ultrafast+`]`),
 		newAccount(3, `[`+priority+`]`),
@@ -401,7 +401,7 @@ func TestCodexMixedGroupKeepsSharedServiceTier(t *testing.T) {
 
 	// Without the fix this mixed group advertised no tiers at all.
 	onlyPro := newAccount(4, `[`+priority+`,`+ultrafast+`]`)
-	body, err = buildCodexModelsManifestForAccounts(PlatformOpenAI, []string{"gpt-6-sol"}, []Account{onlyPro}, nil, nil, true)
+	body, err = buildCodexModelsManifestForAccounts(PlatformOpenAI, []string{"gpt-6.2-sol"}, []Account{onlyPro}, nil, nil, true)
 	require.NoError(t, err)
 	proModel := decodeCodexManifestModels(t, body)[0]
 	require.Len(t, proModel["service_tiers"], 2, "a single capable account still advertises both tiers")

@@ -91,7 +91,11 @@ func geminiTextFallbackModel(model string) string {
 	case "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low":
 		return "gemini-4-hydrogen"
 	}
-	return normalizeGeminiThinkingTierAlias(name)
+	name = normalizeGeminiThinkingTierAlias(name)
+	if base := geminiRoutePriceModel(name); base != "" {
+		return base
+	}
+	return name
 }
 
 func completeTextTokenPricing(price *LiteLLMModelPricing) bool {

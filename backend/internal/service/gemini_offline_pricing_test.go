@@ -26,7 +26,7 @@ func TestGeminiOfflineTokenPrices(t *testing.T) {
 		{"gemini-4-neon-xhigh", 3, 15, 0.15},
 		{"gemini-4-neon-minimal", 3, 15, 0.15},
 		{"gemini-4-neon-max", 3, 15, 0.15},
-		{"gemini-4-carbon-xhigh", 4, 20, 0.2},
+		{"gemini-4-carbon-xhigh", 2, 10, 0.1},
 		{"gemini-helium-xhigh", 1.5, 7.5, 0.075},
 		{"gemini-4-helium-xhigh", 1.5, 7.5, 0.075},
 		{"gemini-3.5-flash-lite", 0.3, 2.5, 0.03},
@@ -36,12 +36,16 @@ func TestGeminiOfflineTokenPrices(t *testing.T) {
 			for _, catalog := range []*PricingService{svc, nil} {
 				p, err := NewBillingService(cfg, catalog).GetModelPricing(tc.model)
 				require.NoError(t, err)
-				require.InDelta(t, tc.input, p.InputPricePerToken*1e6, 1e-10)
-				require.InDelta(t, tc.output, p.OutputPricePerToken*1e6, 1e-10)
-				require.InDelta(t, tc.cache, p.CacheReadPricePerToken*1e6, 1e-10)
-				require.InDelta(t, tc.input*1.8, p.InputPricePerTokenPriority*1e6, 1e-10)
-				require.InDelta(t, tc.output*1.8, p.OutputPricePerTokenPriority*1e6, 1e-10)
-				require.InDelta(t, tc.cache*1.8, p.CacheReadPricePerTokenPriority*1e6, 1e-10)
+				require.NotNil(t, p.sourceTokenPricing)
+				require.InDelta(t, tc.input, p.sourceTokenPricing.InputPricePerToken*1e6, 1e-10)
+				require.InDelta(t, tc.output, p.sourceTokenPricing.OutputPricePerToken*1e6, 1e-10)
+				require.InDelta(t, tc.cache, p.sourceTokenPricing.CacheReadPricePerToken*1e6, 1e-10)
+				require.InDelta(t, tc.input*3.5, p.InputPricePerToken*1e6, 1e-10)
+				require.InDelta(t, tc.output*3.5, p.OutputPricePerToken*1e6, 1e-10)
+				require.InDelta(t, tc.cache*3.5, p.CacheReadPricePerToken*1e6, 1e-10)
+				require.InDelta(t, tc.input*3.5*1.8, p.InputPricePerTokenPriority*1e6, 1e-10)
+				require.InDelta(t, tc.output*3.5*1.8, p.OutputPricePerTokenPriority*1e6, 1e-10)
+				require.InDelta(t, tc.cache*3.5*1.8, p.CacheReadPricePerTokenPriority*1e6, 1e-10)
 			}
 		})
 	}
