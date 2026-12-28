@@ -327,20 +327,21 @@ func (s *Service) searchPage(ctx context.Context, user int64, f Filter, grant ac
 		}
 		args[7] = pq.Array(hits)
 	}
+	// A late continuation can move a thread up without replacing its newest question.
+	// Keep the status tied to that question and count activity across all matching turns.
 	query := matching + `, grouped AS (
  SELECT p.thread_id,CASE WHEN $7='' THEN 0 ELSE p.id END AS row_id,
- (array_agg(p.id ORDER BY p.activity DESC,p.id DESC))[1] AS latest,
+ (array_agg(p.id ORDER BY p.created_at DESC,p.id DESC))[1] AS latest,
  (array_agg(p.id ORDER BY p.created_at,p.id))[1] AS first_id,
  max(p.id) FILTER (WHERE p.renamed) AS custom_id,
  MAX(p.activity) AS activity,count(*) AS turns,sum(p.requests) AS requests,sum(p.pending) AS pending,sum(p.cost) AS cost,
- count(*) FILTER (WHERE p.state IN ('running','waiting')) AS open_turns,
- bool_or(p.state='running') AS running, bool_or(p.state='waiting') AS waiting, bool_or(p.state<>'complete') AS incomplete
+ count(*) FILTER (WHERE p.state IN ('running','waiting')) AS open_turns
  FROM per_turn p GROUP BY 1,2), selected AS (
  SELECT g.*,count(*) OVER() AS total,sum(g.turns) OVER() AS all_turns,
  sum(g.requests) OVER() AS all_requests,sum(g.cost) OVER() AS all_cost
  FROM grouped g ORDER BY g.activity DESC,g.latest DESC LIMIT 20 OFFSET $9)
  SELECT t.id,t.thread_id,COALESCE(c.custom_title,f.title),g.activity,t.expires_at,COALESCE(p.models,''),
- CASE WHEN g.running THEN 'running' WHEN g.waiting THEN 'waiting' WHEN p.state='interrupted' THEN 'interrupted' WHEN $7='' AND g.incomplete THEN 'partial' ELSE p.state END,t.ungrouped,g.turns,g.requests,g.pending,g.cost,t.prompt_object,COALESCE(t.reply_object,''),
+ p.state,t.ungrouped,g.turns,g.requests,g.pending,g.cost,t.prompt_object,COALESCE(t.reply_object,''),
  g.total,g.all_turns,g.all_requests,g.all_cost,g.open_turns
  FROM selected g JOIN conversation_turns t ON t.id=g.latest JOIN per_turn p ON p.id=g.latest
  JOIN conversation_turns f ON f.id=g.first_id LEFT JOIN conversation_turns c ON c.id=g.custom_id

@@ -382,6 +382,31 @@ describe('Conversation history', () => {
     expect(view.text()).not.toContain(history.noReply)
   })
 
+  it('marks an idle turn as incomplete only in its own detail after a later answer', async () => {
+    const summary = page(11, false)
+    const detail = page(11, true)
+    Object.assign(summary.items[0], { turns: 2, open_turns: 1 })
+    detail.items.push({
+      ...detail.items[0],
+      id: 10,
+      status: 'waiting',
+      prompt: 'earlier question',
+      answer: 'private tool progress'
+    })
+    api.search.mockResolvedValueOnce(summary).mockResolvedValueOnce(detail)
+    view = render()
+    await flushPromises()
+    const [earlier, latest] = view.findAll('article')
+    expect(earlier.text()).toContain('earlier question')
+    expect(earlier.text()).toContain('未完成')
+    expect(earlier.text()).toContain('2 小时')
+    expect(latest.text()).toContain('<strong>answer</strong>')
+    expect(latest.text()).not.toContain('未完成')
+    expect(view.get('button[aria-pressed="true"]').text()).not.toContain('未完成')
+    expect(view.text()).not.toContain('等待续接')
+    expect(view.text()).not.toContain('private tool progress')
+  })
+
   it('keeps running answers pending until a manual refresh and hides intermediate output', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {

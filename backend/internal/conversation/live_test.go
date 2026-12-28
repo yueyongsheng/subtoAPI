@@ -140,6 +140,61 @@ func TestLiveIdleResumeStopAndDelete(t *testing.T) {
 	require.Empty(t, p.Items)
 }
 
+func TestHistoryLatestQuestionDeterminesThreadState(t *testing.T) {
+	s, _ := isolated(t)
+	ctx := t.Context()
+	begin := func(meta, body string) *Exchange {
+		return s.BeginLive(1, 11, "session", meta, []byte(body), time.Now().Add(time.Millisecond))
+	}
+	deliverLive(t, s, begin(liveMeta, question), tool, "earlier")
+	_, err := s.db.Exec(`UPDATE conversation_keys SET consent_at=now()-interval '5 hours';
+ UPDATE conversation_turns SET created_at=now()-interval '4 hours';
+ UPDATE usage_logs SET created_at=now()-interval '3 hours'`)
+	require.NoError(t, err)
+	const second = `{"thread_id":"main","turn_id":"turn-B"}`
+	deliverLive(t, s, begin(second, `{"input":"new question"}`), stream("new answer"), "newer")
+
+	f := day(11)
+	f.From = time.Now().In(beijing).AddDate(0, 0, -1).Format(time.DateOnly)
+	page, err := s.Search(ctx, 1, f)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	row := page.Items[0]
+	require.Equal(t, "complete", row.Status)
+	require.Equal(t, 2, row.Turns)
+	require.Equal(t, 2, row.Requests)
+	require.Equal(t, 1, row.OpenTurns)
+	f.Thread = row.Thread
+	detail, err := s.Search(ctx, 1, f)
+	require.NoError(t, err)
+	require.Len(t, detail.Items, 2)
+	require.Equal(t, "new answer", detail.Items[0].Answer)
+	require.Equal(t, "waiting", detail.Items[1].Status)
+	require.Empty(t, detail.Items[1].Answer)
+
+	// A later tool step for the older question updates activity, not the latest question.
+	deliverLive(t, s, begin(liveMeta, toolResult("resp_tool")),
+		`data: {"type":"response.completed","response":{"id":"resp_late","output":[{"type":"function_call"}]}}`, "late-step")
+	f.Thread = ""
+	page, err = s.Search(ctx, 3, f)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, "complete", page.Items[0].Status)
+	require.Equal(t, row.ID, page.Items[0].ID)
+	require.True(t, page.Items[0].At.After(row.At))
+	require.Equal(t, 3, page.Requests)
+	require.Equal(t, 1, page.Items[0].OpenTurns)
+
+	deliverLive(t, s, begin(liveMeta, toolResult("resp_late")), stream("resumed answer"), "late-answer")
+	f.Thread = row.Thread
+	detail, err = s.Search(ctx, 1, f)
+	require.NoError(t, err)
+	require.Len(t, detail.Items, 2)
+	require.Equal(t, "resumed answer", detail.Items[0].Answer)
+	require.Equal(t, "new answer", detail.Items[1].Answer)
+	require.Equal(t, 4, detail.Requests)
+}
+
 func TestLiveParallelTurnsAndConflictingReferences(t *testing.T) {
 	s, _ := isolated(t)
 	ctx := t.Context()
