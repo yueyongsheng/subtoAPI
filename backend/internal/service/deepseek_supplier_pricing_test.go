@@ -82,7 +82,7 @@ func TestMixedSupplierSettlement(t *testing.T) {
 		tokens := UsageTokens{InputTokens: 47, OutputTokens: 4096}
 		// Route a streaming GLM sample through the Chat Completions usage path.
 		gateway := &OpenAIGatewayService{billingService: s, resolver: resolver}
-		result, err := gateway.calculateOpenAIRecordUsageTokenCost(ctx, &APIKey{Group: group, GroupID: &group.ID}, "GLM-5.4", tc.rate, time.Time{}, tokens, "", "", nil)
+		result, err := gateway.calculateOpenAIRecordUsageTokenCost(ctx, &APIKey{Group: group, GroupID: &group.ID}, "GLM-5.4", tc.rate, time.Time{}, tokens, 0, false, "", "", nil)
 		require.NoError(t, err)
 		require.InDelta(t, 47*28e-6, result.InputCost, 1e-12)
 		require.InDelta(t, 4096*98e-6, result.OutputCost, 1e-12)
