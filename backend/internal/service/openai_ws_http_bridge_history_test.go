@@ -252,22 +252,18 @@ func TestOpenAIWSHTTPBridgeCompactionHistory(t *testing.T) {
 	input := []json.RawMessage{message, trigger}
 	failover := []json.RawMessage{message, assistant, trigger}
 
-	// No compacted output: preserve the different histories without replaying the command.
-	normal, retry := openAIWSBridgeNextHistory(PlatformOpenAI, input, failover, &OpenAIForwardResult{})
-	require.Equal(t, []json.RawMessage{message}, normal)
-	require.Equal(t, []json.RawMessage{message, assistant}, retry)
+	// No compacted output: keep each transcript and consume only the command.
+	require.Equal(t, []json.RawMessage{message}, openAIWSBridgeNextFullHistory(PlatformOpenAI, input, &OpenAIForwardResult{}))
+	require.Equal(t, []json.RawMessage{message, assistant}, openAIWSBridgeNextFullHistory(PlatformOpenAI, failover, &OpenAIForwardResult{}))
 	require.Equal(t, trigger, input[1])
 	require.Equal(t, trigger, failover[2])
 
 	result := &OpenAIForwardResult{wsAccountFailoverReplayInput: []json.RawMessage{assistant, summary}}
-	normal, retry = openAIWSBridgeNextHistory(PlatformOpenAI, input, failover, result)
-	require.Equal(t, []json.RawMessage{summary}, normal)
-	require.Equal(t, normal, retry)
-
-	// Mentioning the command in message text must not change ordinary replay.
-	normal, retry = openAIWSBridgeNextHistory(PlatformOpenAI, input[:1], input[:1], result)
-	require.Equal(t, []json.RawMessage{message}, normal)
-	require.Equal(t, []json.RawMessage{message, assistant, summary}, retry)
+	for _, transcript := range [][]json.RawMessage{input, failover} {
+		require.Equal(t, []json.RawMessage{summary}, openAIWSBridgeNextFullHistory(PlatformOpenAI, transcript, result))
+	}
+	// Mentioning the command in message text must not start a compaction window.
+	require.Equal(t, []json.RawMessage{message, assistant, summary}, openAIWSBridgeNextFullHistory(PlatformOpenAI, input[:1], result))
 }
 
 func TestOpenAIWSBridgeCompleteToolTranscript(t *testing.T) {

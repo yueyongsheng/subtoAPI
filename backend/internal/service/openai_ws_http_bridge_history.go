@@ -177,20 +177,6 @@ func openAIWSBridgeCompactWindow(platform string, input, output []json.RawMessag
 	return nil, true
 }
 
-func openAIWSBridgeNextHistory(platform string, input, failover []json.RawMessage, result *OpenAIForwardResult) ([]json.RawMessage, []json.RawMessage) {
-	output := result.wsAccountFailoverReplayInput
-	if window, consumed := openAIWSBridgeCompactWindow(platform, input, output); consumed {
-		if window != nil {
-			return window, window
-		}
-		input = input[:len(input)-1]
-		if m := len(failover); m > 0 && gjson.GetBytes(failover[m-1], "type").Str == openAICompactionTriggerItemType {
-			failover = failover[:m-1]
-		}
-	}
-	return combineOpenAIWSReplayItems(input, result.wsReplayInput), combineOpenAIWSReplayItems(failover, output)
-}
-
 // This bridge shares one complete transcript between local replay and account retries.
 func openAIWSBridgeNextFullHistory(platform string, input []json.RawMessage, result *OpenAIForwardResult) []json.RawMessage {
 	output := result.wsAccountFailoverReplayInput
