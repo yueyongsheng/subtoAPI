@@ -148,7 +148,9 @@ func summaryOutput(data []byte, model string) (string, error) {
 		text.Reset()
 		for _, part := range out.Content {
 			if part.Type == "output_text" {
-				text.WriteString(part.Text)
+				if _, err := text.WriteString(part.Text); err != nil {
+					return "", err
+				}
 			}
 		}
 	}
