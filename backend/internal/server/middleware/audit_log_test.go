@@ -233,9 +233,16 @@ func TestAuditRecordsEveryMCPOAuthReadWithGrant(t *testing.T) {
 
 func TestHistoryAdminAuditIncludesOnlyGrantReferences(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	AuditHistoryStart(c, 11, 0, 7)
-	AuditHistoryStart(c, 12, 3, 15)
+	AuditHistoryGrant(c, 11, 0, 7, false)
+	AuditHistoryGrant(c, 12, 3, 15, false)
 	require.Equal(t, "admin.history.authorized_start", c.GetString(auditCtxKeyAction))
 	require.Equal(t, map[string]any{"history_grants": []historyStart{{11, 0, 7}, {12, 3, 15}}}, c.GetStringMap(auditCtxKeyExtra))
+	AuditHistoryGrant(c, 13, 4, 30, true)
+	require.Equal(t, "admin.history.authorized_start_and_resume", c.GetString(auditCtxKeyAction))
+	require.Equal(t, map[string]any{"history_grants": []historyStart{{11, 0, 7}, {12, 3, 15}}, "history_resumes": []historyStart{{13, 4, 30}}}, c.GetStringMap(auditCtxKeyExtra))
+	c, _ = gin.CreateTestContext(httptest.NewRecorder())
+	AuditHistoryGrant(c, 11, 0, 7, true)
+	require.Equal(t, "admin.history.authorized_resume", c.GetString(auditCtxKeyAction))
+	require.Equal(t, map[string]any{"history_resumes": []historyStart{{11, 0, 7}}}, c.GetStringMap(auditCtxKeyExtra))
 	require.Contains(t, auditSensitiveReads, "GET /api/v1/admin/history/:id/keys/:key/threads")
 }

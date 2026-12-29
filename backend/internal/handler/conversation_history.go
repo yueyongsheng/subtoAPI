@@ -117,8 +117,8 @@ func (h *HistoryHandler) AdminSave(c *gin.Context) {
 			return nil, err
 		}
 		for _, k := range p.Keys {
-			if k.AuthorizedStart {
-				middleware.AuditHistoryStart(c, k.ID, k.Viewer, k.Days)
+			if k.AuthorizedStart || k.AuthorizedResume {
+				middleware.AuditHistoryGrant(c, k.ID, k.Viewer, k.Days, k.AuthorizedResume)
 			}
 		}
 		return h.history.Policy(ctx, id, true)

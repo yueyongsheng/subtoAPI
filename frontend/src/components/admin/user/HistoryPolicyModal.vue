@@ -87,7 +87,7 @@
               type="checkbox"
               v-model="key.allowed"
               :disabled="key.retired"
-              @change="key.authorized_start = false"
+              @change="clearGrant(key)"
             /><span class="break-all">{{ key.name }} · #{{ key.id }}</span></label
           >
           <span class="text-xs text-gray-500 dark:text-gray-400"
@@ -116,7 +116,7 @@
             }}<select
               class="input mt-1"
               v-model.number="key.retention_days"
-              @change="key.authorized_start = false"
+              @change="clearGrant(key)"
             >
               <option v-for="n in [7, 15, 30]" :key="n" :value="n">
                 {{ t('history.days', { n }) }}
@@ -128,7 +128,7 @@
             }}<input
               class="input mt-1"
               v-model.number="key.viewer_id"
-              @input="key.authorized_start = false"
+              @input="clearGrant(key)"
               min="0"
               type="number"
           /></label>
@@ -151,11 +151,29 @@
               }}</span>
             </span>
           </label>
+          <label
+            v-else-if="!key.recording && enrolled.has(key.id) && !scopeChanged(key)"
+            class="flex items-start gap-2 rounded-lg bg-primary-50 p-3 text-sm dark:bg-primary-900/20"
+          >
+            <input
+              v-model="key.authorized_resume"
+              :data-testid="'resume-' + key.id"
+              type="checkbox"
+              class="mt-1 shrink-0"
+              :disabled="!!policy.guard || busy"
+            />
+            <span>
+              {{ t('history.resumeAttestation') }}
+              <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{
+                t('history.resumeHint')
+              }}</span>
+            </span>
+          </label>
           <p
             v-else-if="!key.recording || scopeChanged(key)"
             class="text-xs text-amber-700 dark:text-amber-300"
           >
-            {{ t('history.ownerRestart') }}
+            {{ t('history.scopeRestart') }}
           </p>
         </div>
         <button
@@ -197,7 +215,7 @@
         :disabled="busy || !policy"
         type="submit"
       >
-        {{ t(starting ? 'history.saveAndStart' : 'history.save') }}
+        {{ t(saveLabel) }}
       </button>
     </template>
   </BaseDialog>
@@ -242,13 +260,25 @@ function bulkDone() {
   void backToPolicy()
 }
 let original = new Map<number, Pick<HistoryKey, 'retention_days' | 'viewer_id'>>()
-const starting = computed(
-  () => policy.value?.enabled && policy.value.keys.some((k) => k.allowed && k.authorized_start)
-)
+let enrolled = new Set<number>()
+const requested = computed(() => {
+  const p = policy.value
+  if (!p?.enabled) return []
+  return p.keys.filter((k) => k.allowed && !k.retired && (k.authorized_start || k.authorized_resume))
+})
+const saveLabel = computed(() => {
+  const start = requested.value.some((k) => k.authorized_start)
+  const resume = requested.value.some((k) => k.authorized_resume)
+  if (start && resume) return 'history.saveBoth'
+  if (resume) return 'history.saveAndResume'
+  return start ? 'history.saveAndStart' : 'history.save'
+})
+function clearGrant(key: HistoryKey) {
+  key.authorized_start = false
+  key.authorized_resume = false
+}
 function clearStarts() {
-  policy.value?.keys.forEach((k) => {
-    k.authorized_start = false
-  })
+  policy.value?.keys.forEach(clearGrant)
 }
 function scopeChanged(key: HistoryKey) {
   const before = original.get(key.id)
@@ -261,6 +291,7 @@ function status(key: HistoryKey) {
   const p = policy.value
   if (key.retired) return 'retired'
   if (!p?.enabled || !key.allowed) return 'off'
+  if (key.authorized_resume) return 'willResume'
   if (key.authorized_start) return 'willStart'
   if (key.recording && scopeChanged(key)) return 'willPause'
   if (!key.recording) return key.consented_at ? 'stopped' : 'pendingConsent'
@@ -298,6 +329,8 @@ async function load() {
   error.value = ''
   try {
     policy.value = await historyApi.policy(props.userId)
+    enrolled = new Set(policy.value.enabled ? policy.value.keys.filter((k) => k.allowed).map((k) => k.id) : [])
+    clearStarts()
     original = new Map(
       policy.value.keys.map((k) => [
         k.id,
@@ -316,7 +349,8 @@ async function submit() {
   busy.value = true
   error.value = ''
   try {
-    const starts = policy.value.keys.filter((k) => k.authorized_start && k.allowed).map((k) => k.id)
+    const starts = requested.value.map((k) => k.id)
+    const resumed = requested.value.some((k) => k.authorized_resume)
     const result = await historyApi.configure(policy.value)
     if (
       starts.length &&
@@ -326,9 +360,11 @@ async function submit() {
       error.value = t('history.startFailed')
       return
     }
-    app.showSuccess(t(starts.length ? 'history.started' : 'history.confirmed'))
+    const message = resumed ? 'history.recordingResumed' : starts.length ? 'history.started' : 'history.confirmed'
+    app.showSuccess(t(message))
     emit('close')
   } catch (e) {
+    clearStarts()
     error.value = (e as Error).message || t('history.error')
   } finally {
     busy.value = false

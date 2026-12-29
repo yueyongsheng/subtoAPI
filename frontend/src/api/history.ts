@@ -19,6 +19,7 @@ export interface HistoryKey {
   generation: number
   consented_at?: string
   authorized_start?: boolean
+  authorized_resume?: boolean
   admin_started?: boolean
   retired?: boolean
   issue?: string
@@ -177,6 +178,7 @@ export const historyApi = {
           retention_days,
           generation,
           authorized_start,
+          authorized_resume,
           consented_at,
           recording
         }) => ({
@@ -187,6 +189,15 @@ export const historyApi = {
             !recording &&
             !consented_at &&
             authorized_start
+          ),
+          authorized_resume: !!(
+            enabled &&
+            allowed &&
+            !recording &&
+            consented_at &&
+            generation > 0 &&
+            !authorized_start &&
+            authorized_resume
           ),
           id,
           allowed,

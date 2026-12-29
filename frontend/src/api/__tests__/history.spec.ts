@@ -49,7 +49,10 @@ describe('History policy transport', () => {
         { ...key, id: 13, consented_at: 'previous' },
         { ...key, id: 14, allowed: false },
         { ...key, id: 15, retired: true },
-        { ...key, id: 16, authorized_start: false }
+        { ...key, id: 16, authorized_start: false },
+        { ...key, id: 17, authorized_start: false, authorized_resume: true, consented_at: 'past' },
+        { ...key, id: 18, authorized_start: false, authorized_resume: true },
+        { ...key, id: 19, authorized_start: false, authorized_resume: true, consented_at: 'past', recording: true }
       ]
     }
     await historyApi.configure(p)
@@ -60,7 +63,13 @@ describe('History policy transport', () => {
       [12, false],
       [13, false],
       [14, false],
-      [16, false]
+      [16, false],
+      [17, false],
+      [18, false],
+      [19, false]
+    ])
+    expect(body.keys.filter((k: { authorized_resume: boolean }) => k.authorized_resume)).toEqual([
+      expect.objectContaining({ id: 17, generation: 1, authorized_start: false })
     ])
     expect(body.keys[0]).not.toHaveProperty('recording')
     expect(body.keys[0]).not.toHaveProperty('name')

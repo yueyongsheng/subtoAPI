@@ -118,14 +118,21 @@ type historyStart struct {
 	Days   int   `json:"retention_days"`
 }
 
-func AuditHistoryStart(c *gin.Context, key, viewer int64, days int) {
-	SetAuditAction(c, "admin.history.authorized_start")
+func AuditHistoryGrant(c *gin.Context, key, viewer int64, days int, resume bool) {
+	field, action := "history_grants", "admin.history.authorized_start"
+	if resume {
+		field, action = "history_resumes", "admin.history.authorized_resume"
+	}
 	extra := c.GetStringMap(auditCtxKeyExtra)
 	if extra == nil {
 		extra = make(map[string]any)
 	}
-	grants, _ := extra["history_grants"].([]historyStart)
-	extra["history_grants"] = append(grants, historyStart{key, viewer, days})
+	grants, _ := extra[field].([]historyStart)
+	extra[field] = append(grants, historyStart{key, viewer, days})
+	if extra["history_grants"] != nil && extra["history_resumes"] != nil {
+		action = "admin.history.authorized_start_and_resume"
+	}
+	SetAuditAction(c, action)
 	c.Set(auditCtxKeyExtra, extra)
 }
 

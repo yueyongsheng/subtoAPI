@@ -10,21 +10,22 @@ import (
 type Key struct {
 	Diagnostic *Diagnostic `json:"diagnostic,omitempty"`
 	// Only an explicit, per-key attestation on the authenticated admin route can start a new grant.
-	AuthorizedStart bool       `json:"authorized_start,omitempty"`
-	AdminStarted    bool       `json:"admin_started,omitempty"`
-	Retired         bool       `json:"retired,omitempty"`
-	Issue           string     `json:"issue,omitempty"`
-	ID              int64      `json:"id"`
-	Name            string     `json:"name"`
-	Allowed         bool       `json:"allowed"`
-	Recording       bool       `json:"recording"`
-	Viewer          int64      `json:"viewer_id"`
-	Quota           int        `json:"quota_mib"`
-	Used            int64      `json:"used_bytes"`
-	Days            int        `json:"retention_days"`
-	Owner           bool       `json:"owner"`
-	Consent         *time.Time `json:"consented_at,omitempty"`
-	Generation      int64      `json:"generation"`
+	AuthorizedStart  bool       `json:"authorized_start,omitempty"`
+	AuthorizedResume bool       `json:"authorized_resume,omitempty"`
+	AdminStarted     bool       `json:"admin_started,omitempty"`
+	Retired          bool       `json:"retired,omitempty"`
+	Issue            string     `json:"issue,omitempty"`
+	ID               int64      `json:"id"`
+	Name             string     `json:"name"`
+	Allowed          bool       `json:"allowed"`
+	Recording        bool       `json:"recording"`
+	Viewer           int64      `json:"viewer_id"`
+	Quota            int        `json:"quota_mib"`
+	Used             int64      `json:"used_bytes"`
+	Days             int        `json:"retention_days"`
+	Owner            bool       `json:"owner"`
+	Consent          *time.Time `json:"consented_at,omitempty"`
+	Generation       int64      `json:"generation"`
 }
 type Policy struct {
 	SummaryEnabled *bool   `json:"summary_enabled,omitempty"`
@@ -146,9 +147,8 @@ func (s *Service) canStart() error {
 	return nil
 }
 
-// Configure treats enrollment and recording as separate operations. A prior consent
-// timestamp is deliberately preserved after a stop, revocation or scope change.
-// Only the owner can restart these keys, even from a stale admin form.
+// Configure never infers a grant from enrollment. After a stop only an explicit
+// new authorization against the current, already enrolled scope can resume it.
 func (s *Service) Configure(ctx context.Context, actor int64, p Policy) error {
 	if s == nil || s.db == nil {
 		return errUnavailable
@@ -193,13 +193,22 @@ func (s *Service) Configure(ctx context.Context, actor int64, p Policy) error {
 		seen[k.ID] = true
 		// An explicit start is conditional on the exact key version the admin saw.
 		// Ignore all client-supplied read fields (recording, consent, owner, etc.).
-		if k.AuthorizedStart {
+		if k.AuthorizedStart || k.AuthorizedResume {
 			if !p.Enabled || !k.Allowed || k.Generation < 0 {
 				return ErrInvalid
 			}
 			if err = s.canStart(); err != nil {
 				return err
 			}
+		}
+		if k.AuthorizedResume {
+			if !previously || k.AuthorizedStart || k.Generation == 0 {
+				return ErrInvalid
+			}
+			if err = resumeRecording(ctx, tx, p.User, k); err != nil {
+				return err
+			}
+			continue
 		}
 		var id int64
 		err = tx.QueryRowContext(ctx, `INSERT INTO conversation_keys AS c
@@ -215,7 +224,9 @@ func (s *Service) Configure(ctx context.Context, actor int64, p Policy) error {
  recording=excluded.recording OR (c.recording AND excluded.allowed AND c.viewer_id IS NOT DISTINCT FROM excluded.viewer_id AND c.retention_days=excluded.retention_days),
  consent_at=COALESCE(excluded.consent_at,c.consent_at),consent_version=COALESCE(excluded.consent_version,c.consent_version),
  scope=c.scope+CASE WHEN c.viewer_id IS DISTINCT FROM excluded.viewer_id OR c.allowed<>excluded.allowed THEN 1 ELSE 0 END,
- generation=c.generation+1 WHERE c.user_id=excluded.user_id AND (NOT $7 OR (c.consent_at IS NULL AND NOT c.recording AND c.generation=$9))
+ generation=c.generation+CASE WHEN excluded.recording OR c.allowed<>excluded.allowed OR c.quota_mib<>excluded.quota_mib
+   OR c.retention_days<>excluded.retention_days OR c.viewer_id IS DISTINCT FROM excluded.viewer_id THEN 1 ELSE 0 END
+ WHERE c.user_id=excluded.user_id AND (NOT $7 OR (c.consent_at IS NULL AND NOT c.recording AND c.generation=$9))
  RETURNING api_key_id`, k.ID, p.User, k.Allowed, k.Quota, k.Days, k.Viewer, k.AuthorizedStart, adminNoticeVersion, k.Generation).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInvalid
@@ -229,6 +240,26 @@ func (s *Service) Configure(ctx context.Context, actor int64, p Policy) error {
 	}
 	return err
 }
+
+// Stop and resume each advance generation. A stale form cannot override a later
+// owner decision, and a new timestamp excludes work begun during the pause.
+func resumeRecording(ctx context.Context, tx *sql.Tx, owner int64, k Key) error {
+	var id int64
+	err := tx.QueryRowContext(ctx, `UPDATE conversation_keys c
+ SET recording=true, generation=c.generation+1, consent_at=clock_timestamp(), consent_version=$7, quota_mib=$6
+ FROM api_keys p JOIN users u ON u.id=p.user_id
+ WHERE c.api_key_id=$1 AND c.user_id=$2 AND c.generation=$3 AND c.allowed AND NOT c.recording AND c.consent_at IS NOT NULL
+ AND c.retention_days=$4 AND COALESCE(c.viewer_id,0)=$5
+ AND (c.viewer_id IS NULL OR EXISTS (SELECT 1 FROM users WHERE id=c.viewer_id AND deleted_at IS NULL AND status='active'))
+ AND p.id=c.api_key_id AND p.user_id=c.user_id AND p.deleted_at IS NULL AND p.status='active'
+ AND u.deleted_at IS NULL AND u.status='active' RETURNING c.api_key_id`,
+		k.ID, owner, k.Generation, k.Days, k.Viewer, k.Quota, adminNoticeVersion).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrInvalid
+	}
+	return err
+}
+
 func (s *Service) Recording(ctx context.Context, user, key, generation int64, start, consent bool) error {
 	if start && !consent {
 		return ErrInvalid
