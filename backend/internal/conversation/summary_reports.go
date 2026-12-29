@@ -11,15 +11,17 @@ import (
 )
 
 type ReportInfo struct {
-	ID        string       `json:"id"`
-	State     string       `json:"state"`
-	Model     string       `json:"model"`
-	Effort    string       `json:"effort"`
-	Turns     int          `json:"turns"`
-	Threads   int          `json:"threads"`
-	Created   time.Time    `json:"created"`
-	Expires   time.Time    `json:"expires"`
-	Scope     SummaryScope `json:"scope"`
+	ID        string           `json:"id"`
+	State     string           `json:"state"`
+	Progress  *SummaryProgress `json:"progress,omitempty"`
+	CheckedAt time.Time        `json:"checked_at"`
+	Model     string           `json:"model"`
+	Effort    string           `json:"effort"`
+	Turns     int              `json:"turns"`
+	Threads   int              `json:"threads"`
+	Created   time.Time        `json:"created"`
+	Expires   time.Time        `json:"expires"`
+	Scope     SummaryScope     `json:"scope"`
 	selection string
 	object    string
 }
@@ -31,6 +33,7 @@ type Report struct {
 type reportConfig struct {
 	Scope     SummaryScope
 	Selection string
+	Progress  *SummaryProgress `json:",omitempty"`
 }
 
 // Every read and every billable dispatch checks the whole set. An FK cascade
@@ -87,6 +90,17 @@ func (s *Service) reports(ctx context.Context, user int64, id string) ([]ReportI
 		}
 		info.Scope = config.Scope
 		info.selection = config.Selection
+		info.Progress = config.Progress
+		info.CheckedAt = time.Now().UTC()
+		if info.Progress != nil {
+			if info.State == "ready" {
+				info.Progress.Stage = "ready"
+			}
+			// The stale-job sweep can close a report after an unclean shutdown.
+			if info.State == "failed" && info.Progress.Failure == "" {
+				info.Progress.Failure = "interrupted"
+			}
+		}
 		out = append(out, info)
 	}
 	return out, rows.Err()
@@ -213,12 +227,15 @@ func (s *Service) StartSummary(ctx context.Context, user int64, r SummaryRequest
 		}
 	}()
 	info := ReportInfo{ID: uuid.NewString(), Scope: sel.scope, State: "running", Model: r.Model, Effort: r.Effort, Turns: sel.Turns, Threads: sel.Threads, Expires: sel.Expires}
-	options, err := json.Marshal(reportConfig{sel.scope, sel.Token})
+	info.selection = sel.Token
+	info.CheckedAt = time.Now().UTC()
+	info.Progress = &SummaryProgress{Stage: "accepted", Total: sel.Calls, Since: info.CheckedAt}
+	options, err := s.reportOptions(user, info)
 	if err != nil {
 		return ReportInfo{}, err
 	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO conversation_reports (id,user_id,fingerprint,key_ids,source_count,thread_count,model,effort,options,state,expires_at)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'running',$10) ON CONFLICT DO NOTHING RETURNING created_at`, info.ID, user, fingerprint, pq.Array(sel.scope.Keys), sel.Turns, sel.Threads, r.Model, r.Effort, s.seal(reportAAD(user, info.ID), options), sel.Expires).Scan(&info.Created)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'running',$10) ON CONFLICT DO NOTHING RETURNING created_at`, info.ID, user, fingerprint, pq.Array(sel.scope.Keys), sel.Turns, sel.Threads, r.Model, r.Effort, options, sel.Expires).Scan(&info.Created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ReportInfo{}, ErrSummaryBusy
 	}
@@ -245,33 +262,46 @@ func (s *Service) StartSummary(ctx context.Context, user int64, r SummaryRequest
 	if err = tx.Commit(); err != nil {
 		return ReportInfo{}, err
 	}
+	info.CheckedAt = time.Now().UTC()
 	handed = true
 	s.workers.Go(func() {
 		defer func() { <-s.summarySlots }()
 		ctx, cancel := context.WithTimeout(s.summaryCtx, 20*time.Minute)
 		defer cancel()
-		success := false
+		// The request may marshal info concurrently; update only the worker copy.
+		job := info
+		var runErr error
 		defer func() {
-			if recover() != nil || !success {
-				cleanup, done := context.WithTimeout(context.Background(), 5*time.Second)
-				defer done()
-				_, _ = s.db.ExecContext(cleanup, `UPDATE conversation_reports SET state='failed' WHERE id=$1 AND state='running'`, info.ID)
+			if recover() != nil {
+				s.failReport(user, job, "internal")
+				return
+			}
+			if runErr != nil {
+				if ctx.Err() != nil {
+					runErr = ctx.Err()
+				}
+				s.failReport(user, job, summaryFailure(runErr, job.Progress.Stage))
 			}
 		}()
-		success = s.generateSummary(ctx, user, info, sel, g) == nil
+		runErr = s.generateSummary(ctx, user, &job, sel, g)
 	})
 	return info, nil
 }
-func (s *Service) generateSummary(ctx context.Context, user int64, info ReportInfo, sel selection, g SummaryGateway) error {
-	call := func(input []byte, allowed map[int]bool) (SummaryContent, error) {
-		if err := s.reportValid(ctx, user, info.ID); err != nil {
+func (s *Service) generateSummary(ctx context.Context, user int64, info *ReportInfo, sel selection, g SummaryGateway) error {
+	completed := 0
+	call := func(stage string, input []byte, allowed map[int]bool) (SummaryContent, error) {
+		if err := s.advanceReport(ctx, user, info, stage, completed); err != nil {
 			return SummaryContent{}, err
 		}
 		output, err := g.Generate(ctx, user, sel.scope.BillingKey, sel.GroupID, info.Model, info.Effort, summaryInstruction, input)
 		if err != nil {
 			return SummaryContent{}, err
 		}
-		return parseSummary(output, allowed)
+		result, err := parseSummary(output, allowed)
+		if err == nil {
+			completed++
+		}
+		return result, err
 	}
 	var drafts []SummaryContent
 	for _, chunk := range sel.chunks {
@@ -285,7 +315,7 @@ func (s *Service) generateSummary(ctx context.Context, user int64, info ReportIn
 		for _, v := range numbers {
 			allowed[v.Source] = true
 		}
-		result, err := call(chunk, allowed)
+		result, err := call("analyzing", chunk, allowed)
 		if err != nil {
 			return err
 		}
@@ -303,12 +333,12 @@ func (s *Service) generateSummary(ctx context.Context, user int64, info ReportIn
 		if err != nil || len(b) > 512<<10 {
 			return ErrSummarySize
 		}
-		content, err = call(b, ids)
+		content, err = call("merging", b, ids)
 		if err != nil {
 			return err
 		}
 	}
-	if err := s.reportValid(ctx, user, info.ID); err != nil {
+	if err := s.advanceReport(ctx, user, info, "saving", completed); err != nil {
 		return err
 	}
 	keys := make([]int64, len(sel.refs))

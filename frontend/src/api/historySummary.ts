@@ -6,7 +6,16 @@ export interface SummaryScope {
   filter: HistoryFilter
   billing_key: number
 }
+export interface SummaryProgress {
+  stage: 'accepted' | 'analyzing' | 'merging' | 'saving' | 'ready'
+  completed: number
+  total: number
+  since: string
+  failure?: string
+}
 export interface SummaryReportInfo {
+  progress?: SummaryProgress
+  checked_at?: string
   id: string
   created: string
   expires: string
@@ -64,8 +73,8 @@ export const summaryApi = {
   async reports() {
     return (await apiClient.get<SummaryReportInfo[]>(base + '/reports')).data
   },
-  async report(id: string) {
-    return (await apiClient.get<SummaryReport>(base + '/reports/' + id)).data
+  async report(id: string, signal?: AbortSignal) {
+    return (await apiClient.get<SummaryReport>(base + '/reports/' + id, { signal, timeout: 20000 })).data
   },
   async source(id: string, n: number) {
     return (await apiClient.get<HistoryItem>(base + '/reports/' + id + '/source/' + n)).data

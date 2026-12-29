@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import SummaryProgressPanel from './SummaryProgressPanel.vue'
+import { summaryStage, summaryFailure } from './summaryProgress'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import type { HistoryKey, HistoryFilter, HistoryItem } from '@/api/history'
@@ -19,6 +21,9 @@ const dialog = ref<'' | 'keys' | 'model' | 'source' | 'dates'>('')
 const error = ref('')
 const busy = ref(false)
 const sending = ref(false)
+const checking = ref(false)
+const statusNotice = ref('')
+let missedChecks = 0
 const billing = ref(false)
 const preview = ref<SummaryPreview>()
 const report = ref<SummaryReport>()
@@ -139,6 +144,9 @@ let serial = 0,
   expiry: ReturnType<typeof setTimeout> | undefined
 function reset() {
   ++serial
+  checking.value = false
+  statusNotice.value = ''
+  missedChecks = 0
   controller?.abort()
   clearTimeout(timer)
   clearTimeout(expiry)
@@ -199,7 +207,7 @@ async function review() {
 async function generate() {
   if (sending.value || busy.value || !preview.value?.turns || !valid.value) return
   if (existing.value && existing.value.state !== 'failed') {
-    void openReport(existing.value.id)
+    void openReport(existing.value)
     return
   }
   sending.value = true
@@ -213,11 +221,14 @@ async function generate() {
       preview.value.token,
       existing.value?.id
     )
-    if (id === serial) void openReport(data.id)
+    if (id === serial) void openReport(data)
   } catch (e) {
     if (id === serial) {
       preview.value = undefined
-      failure(e)
+      const code = (e as { status?: number }).status
+      if (!code || code >= 500 || code === 408) {
+        error.value = '暂时无法确认是否已受理。请先查看「历史报告」，不要重复提交。'
+      } else failure(e)
     }
   } finally {
     sending.value = false
@@ -239,24 +250,56 @@ async function history() {
     if (id === serial) busy.value = false
   }
 }
-async function openReport(reportID: string) {
-  const id = reset()
+function openReport(info: SummaryReportInfo) {
+  reset()
   screen.value = 'report'
-  busy.value = true
-  async function read() {
-    try {
-      const data = await summaryApi.report(reportID)
-      if (id !== serial) return
-      report.value = data
-      checkExpiry()
-      if (data.state === 'running' && id === serial) timer = setTimeout(read, 5000)
-    } catch (e) {
-      if (id === serial) failure(e)
-    } finally {
-      if (id === serial) busy.value = false
+  report.value = info
+  checkExpiry()
+  void readReport()
+}
+
+// The timer, manual refresh and recovery only read the same report. Never
+// replay a generation request, even when its first status check is lost.
+async function readReport(manual = false) {
+  if (!report.value || checking.value || screen.value !== 'report') return
+  const id = serial
+  clearTimeout(timer)
+  if (manual) missedChecks = 0
+  checking.value = true
+  controller = new AbortController()
+  try {
+    const data = await summaryApi.report(report.value.id, controller.signal)
+    if (id !== serial) return
+    statusNotice.value = ''
+    missedChecks = 0
+    report.value = data
+    checkExpiry()
+    if (id === serial && data.state === 'running') {
+      timer = setTimeout(() => void readReport(), 5000)
     }
+  } catch (e) {
+    if (id !== serial) return
+    const status = (e as { status?: number }).status
+    if (status === 401 || status === 403) {
+      failure(e)
+      return
+    }
+    if (status && status < 500 && status !== 408 && status !== 429) {
+      reset()
+      screen.value = 'history'
+      error.value = '该报告暂不可用，请重新查看历史报告。'
+      return
+    }
+    const delays = [5000, 10000, 20000]
+    const delay = delays[missedChecks++]
+    const issue = report.value?.state === 'running' ? '进度暂时无法更新' : '暂时无法读取报告'
+    statusNotice.value = delay
+      ? issue + '，' + delay / 1000 + ' 秒后自动重查。不会重复提交。'
+      : issue + '，已暂停自动查询。请检查网络后手动刷新。'
+    if (delay) timer = setTimeout(() => void readReport(), delay)
+  } finally {
+    if (id === serial) checking.value = false
   }
-  await read()
 }
 function update(r: SummaryReportInfo) {
   scope.value = { ...r.scope, keys: [...r.scope.keys], filter: { ...r.scope.filter } }
@@ -453,6 +496,9 @@ onUnmounted(() => {
             当前分组不支持该选项，请点击「更换」选择可用模型和强度。
           </p>
           <div class="space-y-2 border-t border-gray-100 pt-4 dark:border-dark-700">
+            <p v-if="sending" role="status" class="text-primary-700 dark:text-primary-300">
+              正在提交并核对问答，等待后台确认受理，请勿重复提交。
+            </p>
             <p v-if="existing?.state === 'failed'" class="text-amber-700">
               上次生成失败，已发生的用量可能已计费。再次生成会发起新请求。
             </p>
@@ -525,29 +571,42 @@ onUnmounted(() => {
               levels[r.effort]
             }}）
           </p>
-          <p class="sub">{{ labelDate(r.created) }} 生成 · {{ labelDate(r.expires) }} 到期</p>
+          <p class="sub">{{ labelDate(r.created) }} 提交 · {{ labelDate(r.expires) }} 到期</p>
+          <p v-if="r.state === 'running'" class="mt-1 text-xs text-primary-700 dark:text-primary-300">
+            {{ summaryStage(r.progress) }}
+            <span v-if="r.progress"> · 已完成 {{ r.progress.completed }} / {{ r.progress.total }} 次模型调用</span>
+          </p>
+          <p v-if="r.state === 'failed'" class="mt-1 text-xs text-amber-700 dark:text-amber-300">
+            {{ summaryFailure(r.progress) }}
+          </p>
         </div>
-        <button class="btn btn-secondary" @click="openReport(r.id)">
-          {{ r.state === 'running' ? '生成中' : r.state === 'ready' ? '查看报告' : '生成失败' }}
+        <button class="btn btn-secondary" @click="openReport(r)">
+          {{ r.state === 'running' ? '查看进度' : r.state === 'ready' ? '查看报告' : '生成失败' }}
         </button>
         <button v-if="r.state !== 'running'" class="link" @click="update(r)">
           {{ r.state === 'ready' ? '检查更新' : '重新核对' }}
         </button>
       </div>
     </section>
-    <section
-      v-if="screen === 'report' && (busy || report?.state === 'running')"
-      role="status"
-      class="card p-8 text-center"
-    >
-      <Icon name="sparkles" class="mx-auto mb-3 text-primary-500" size="xl" /><b>{{
-        busy ? '正在读取报告…' : '正在整理工作内容…'
-      }}</b>
-      <p class="sub mt-2">可以离开本页，稍后在历史报告中查看。</p>
+    <SummaryProgressPanel
+      v-if="report?.state === 'running'"
+      :report="report"
+      :checking="checking"
+      :notice="statusNotice"
+      @refresh="readReport(true)"
+    />
+    <section v-else-if="statusNotice" class="card space-y-3 p-5" role="alert">
+      <p>{{ statusNotice }}</p>
+      <button class="link" :disabled="checking" @click="readReport(true)">重新读取报告</button>
     </section>
-    <section v-if="report?.state === 'failed'" class="card space-y-4 p-6">
-      <h2 class="heading">未能生成有效报告</h2>
-      <p>请检查结算密钥、余额和使用记录。已产生的请求可能计费，系统不会自动重试。</p>
+    <section v-else-if="checking" role="status" class="card p-8 text-center">正在读取报告…</section>
+    <section v-else-if="report?.state === 'failed'" class="card space-y-3 p-6" role="alert">
+      <h2 class="heading"><Icon name="exclamationCircle" class="text-amber-500" />报告生成失败</h2>
+      <p>{{ summaryFailure(report.progress) }}</p>
+      <p v-if="report.progress" class="sub">
+        已通过校验的模型结果 {{ report.progress.completed }} / {{ report.progress.total }} 次
+      </p>
+      <p class="sub">已产生的用量可能计费，请核对使用记录。系统不会自动重试。</p>
       <button class="btn btn-secondary" @click="update(report)">重新核对范围</button>
     </section>
     <template v-if="report?.content">

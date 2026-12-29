@@ -181,10 +181,34 @@ func (g *historyGateway) Generate(ctx context.Context, user, id, group int64, mo
 	req.Header.Set("User-Agent", "HistorySummary/1")
 	w := &summaryResponse{header: make(http.Header)}
 	g.engine.ServeHTTP(w, req)
-	if w.overflow || w.status != http.StatusOK {
-		return "", conversation.ErrSummaryModel
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	return summaryOutput(w.data.Bytes(), model)
+	return w.result(model)
+}
+
+func (w *summaryResponse) result(model string) (string, error) {
+	if w.overflow {
+		return "", conversation.ErrSummaryOutput
+	}
+	switch w.status {
+	case http.StatusOK:
+		text, err := summaryOutput(w.data.Bytes(), model)
+		if err != nil {
+			return "", conversation.ErrSummaryOutput
+		}
+		return text, nil
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return "", context.DeadlineExceeded
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return "", conversation.ErrSummaryModel
+	case http.StatusPaymentRequired:
+		return "", conversation.ErrSummaryBilling
+	case http.StatusTooManyRequests:
+		return "", conversation.ErrSummaryRateLimit
+	default:
+		return "", conversation.ErrSummaryUpstream
+	}
 }
 func (h *HistoryHandler) SummaryPreview(c *gin.Context) {
 	h.handle(c, false, func(ctx context.Context, user int64) (any, error) {

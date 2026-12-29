@@ -39,6 +39,14 @@ const preview = {
   ],
   existing: []
 }
+const testNow = Date.now()
+const running = (stage = 'analyzing', completed = 0, total = 3) => ({
+  id: 'one', state: 'running', model: 'gpt-6.3-astra', effort: 'max',
+  scope: { keys: [11, 12], filter, billing_key: 12 }, expires,
+  created: new Date(testNow - 125000).toISOString(),
+  checked_at: new Date(testNow).toISOString(), threads: 27, turns: 115,
+  progress: { stage, completed, total, since: new Date(testNow - 9000).toISOString() }
+})
 const ready = {
   id: 'one',
   state: 'ready',
@@ -146,6 +154,133 @@ describe('HistorySummary', () => {
     api.reports.mockRejectedValue({ status: 403 })
     await click(v, '历史报告')
     expect(v.emitted('revoked')).toHaveLength(1)
+    v.unmount()
+  })
+  it('shows actual validated calls, elapsed time, merge and save until ready, without resubmitting', async () => {
+    vi.useFakeTimers()
+    api.generate.mockResolvedValue(running('accepted'))
+    api.report.mockResolvedValueOnce(running('analyzing', 1))
+      .mockResolvedValueOnce(running('merging', 2))
+      .mockResolvedValueOnce(running('saving', 3))
+    const v = await view()
+    try {
+      await click(v, '同意并生成')
+      expect(v.text()).toContain('第 2 / 2 段')
+      expect(v.text()).toContain('已用时 02:05')
+      expect(v.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('1')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(v.text()).toContain('已用时 02:06')
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(v.text()).toContain('正在合并')
+      expect(v.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('2')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(v.text()).toContain('正在保存报告')
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(v.text()).toContain('研发进度')
+      expect(api.report).toHaveBeenCalledTimes(4)
+      expect(api.generate).toHaveBeenCalledTimes(1)
+    } finally {
+      v.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('keeps the accepted job on a lost status response and recovers with GET only', async () => {
+    vi.useFakeTimers()
+    api.generate.mockResolvedValue(running('accepted'))
+    api.report.mockRejectedValueOnce({ status: 0, message: 'internal text' })
+      .mockResolvedValueOnce(running('merging', 2))
+    const v = await view()
+    try {
+      await click(v, '同意并生成')
+      expect(v.text()).toContain('后台已受理')
+      expect(v.text()).toContain('进度暂时无法更新')
+      expect(v.text()).not.toContain('internal text')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(v.text()).toContain('正在合并')
+      expect(v.text()).not.toContain('暂时无法更新')
+      await click(v, '刷新进度')
+      expect(v.text()).toContain('研发进度')
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(api.report).toHaveBeenCalledTimes(3)
+      expect(api.generate).toHaveBeenCalledTimes(1)
+    } finally {
+      v.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('shows which phase failed without retrying a billable request', async () => {
+    vi.useFakeTimers()
+    const failed = running('merging', 2)
+    api.generate.mockResolvedValue(running('accepted'))
+    api.report.mockResolvedValue({
+      ...failed, state: 'failed', progress: { ...failed.progress, failure: 'timeout' }
+    })
+    const v = await view()
+    try {
+      await click(v, '同意并生成')
+      expect(v.text()).toContain('合并报告时超时')
+      expect(v.text()).toContain('2 / 3')
+      expect(v.text()).toContain('不会自动重试')
+      expect(v.find('[role="progressbar"]').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(30000)
+      await click(v, '重新核对范围')
+      expect(api.generate).toHaveBeenCalledTimes(1)
+      expect(api.report).toHaveBeenCalledTimes(1)
+    } finally {
+      v.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('pauses after three failed rechecks, clears on revocation and never starts a new run', async () => {
+    vi.useFakeTimers()
+    api.preview.mockResolvedValue({ ...preview, existing: [{ ...running(), effort: 'xhigh' }] })
+    api.report.mockRejectedValue({ status: 503 })
+    const v = await view()
+    try {
+      await click(v, '查看生成进度')
+      await vi.advanceTimersByTimeAsync(42000)
+      expect(api.report).toHaveBeenCalledTimes(4)
+      expect(v.text()).toContain('已暂停自动查询')
+      api.report.mockRejectedValueOnce({ status: 403 })
+      await click(v, '刷新进度')
+      expect(v.emitted('revoked')).toHaveLength(1)
+      expect(v.text()).not.toContain('115 轮')
+      expect(api.generate).not.toHaveBeenCalled()
+    } finally {
+      v.unmount()
+      vi.useRealTimers()
+    }
+  })
+  it('leaves a lost submission unconfirmed and directs the user to existing reports', async () => {
+    api.generate.mockRejectedValue({ status: 0 })
+    api.reports.mockResolvedValue([running('analyzing', 0, 1)])
+    api.report.mockResolvedValue(running('analyzing', 0, 1))
+    const v = await view()
+    await click(v, '同意并生成')
+    expect(v.text()).toContain('无法确认是否已受理')
+    await click(v, '历史报告')
+    await click(v, '查看进度')
+    expect(v.text()).toContain('正在生成报告')
+    expect(v.text()).toContain('0 / 1')
+    expect(v.text()).toContain('本次等待 00:09')
+    expect(api.generate).toHaveBeenCalledTimes(1)
+    v.unmount()
+  })
+  it('ignores late GETs after leaving the report and cancels the in-flight read', async () => {
+    let resolve!: (value: unknown) => void
+    api.report.mockReturnValue(new Promise((r) => { resolve = r }))
+    api.generate.mockResolvedValue(running('accepted'))
+    api.reports.mockResolvedValue([])
+    const v = await view()
+    await click(v, '同意并生成')
+    expect(v.text()).toContain('后台已受理')
+    const signal = api.report.mock.calls[0][1] as AbortSignal
+    await click(v, '历史报告')
+    expect(signal.aborted).toBe(true)
+    resolve(ready)
+    await flushPromises()
+    expect(v.text()).not.toContain('研发进度')
+    expect(v.text()).toContain('暂无有效报告')
     v.unmount()
   })
 })

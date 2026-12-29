@@ -1,10 +1,13 @@
 package handler
 
 import (
+	"context"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/conversation"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
-	"testing"
 )
 
 func TestHistorySummaryModelMatrix(t *testing.T) {
@@ -41,5 +44,16 @@ func TestHistorySummaryFinalText(t *testing.T) {
 	for _, raw := range []string{`{"status":"completed","output":[]}`, `{"status":"completed","model":"other"}`, `{"status":"incomplete"}`} {
 		_, e = summaryOutput([]byte(raw), summaryModels[0])
 		require.Error(t, e)
+	}
+}
+
+func TestHistorySummaryGatewayFailureCategories(t *testing.T) {
+	for status, want := range map[int]error{200: conversation.ErrSummaryOutput, 401: conversation.ErrSummaryModel, 402: conversation.ErrSummaryBilling, 403: conversation.ErrSummaryModel, 408: context.DeadlineExceeded, 429: conversation.ErrSummaryRateLimit, 502: conversation.ErrSummaryUpstream, 504: context.DeadlineExceeded} {
+		response := &summaryResponse{status: status}
+		response.data.WriteString("private upstream message")
+		txt, err := response.result(summaryModels[0])
+		require.Empty(t, txt)
+		require.ErrorIs(t, err, want)
+		require.NotContains(t, err.Error(), "private")
 	}
 }
