@@ -1,8 +1,15 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HistoryBulkDelete from './HistoryBulkDelete.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import { historyApi, type HistoryKey, type ThreadPage, type ThreadSummary } from '@/api/history'
+import {
+  historyApi,
+  type HistoryKey,
+  type ThreadPage,
+  type ThreadSummary,
+  type BulkTarget
+} from '@/api/history'
 import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{ userId: number; historyKey: HistoryKey }>()
@@ -12,6 +19,41 @@ const app = useAppStore()
 const page = ref(1)
 const data = ref<ThreadPage>()
 const selected = ref<ThreadSummary>()
+const picked = ref(new Map<string, ThreadSummary>())
+const bulk = ref<BulkTarget>()
+const allPage = computed(
+  () => data.value?.items.every((row) => picked.value.has(row.thread)) ?? false
+)
+function toggle(row: ThreadSummary, on: boolean) {
+  if (on) picked.value.set(row.thread, row)
+  else picked.value.delete(row.thread)
+}
+function togglePage() {
+  const on = !allPage.value
+  data.value?.items.forEach((row) => toggle(row, on))
+}
+function reviewSelection() {
+  if (!picked.value.size || picked.value.size > 1000) return
+  bulk.value = {
+    scope: 'threads',
+    key_ids: [props.historyKey.id],
+    threads: Array.from(picked.value.values(), ({ thread, last_id, turns }) => ({
+      thread,
+      last_id,
+      turns
+    }))
+  }
+}
+async function closeBulk(refresh = false) {
+  bulk.value = undefined
+  if (!refresh) return
+  picked.value.clear()
+  await load(1)
+}
+function deletedBulk() {
+  emit('deleted')
+  void closeBulk(true)
+}
 const loading = ref(false)
 const deleting = ref(false)
 const error = ref('')
@@ -45,6 +87,7 @@ async function remove() {
   deleting.value = true
   try {
     await historyApi.adminDelete(props.userId, props.historyKey.id, target)
+    picked.value.delete(target.thread)
     emit('deleted')
     app.showSuccess(t('history.removed'))
   } catch (e) {
@@ -63,7 +106,7 @@ onMounted(() => load(1))
 
 <template>
   <BaseDialog
-    :show="true"
+    :show="!bulk"
     :title="t(selected ? 'history.remove' : 'history.manage')"
     :show-close-button="!deleting"
     :close-on-escape="!deleting"
@@ -95,21 +138,65 @@ onMounted(() => load(1))
           <p v-if="!data.items.length" class="py-6 text-center text-gray-500">
             {{ t('history.missing') }}
           </p>
+          <div
+            v-if="data.items.length || picked.size"
+            class="space-y-3 rounded-xl bg-gray-50 p-3 dark:bg-dark-700"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label v-if="data.items.length" class="flex items-center gap-2"
+                ><input
+                  data-testid="select-page"
+                  type="checkbox"
+                  class="h-4 w-4 accent-primary-600"
+                  :checked="allPage"
+                  :indeterminate="!allPage && data.items.some((row) => picked.has(row.thread))"
+                  @change="togglePage"
+                />{{ t('history.bulkPage') }}</label
+              >
+              <button
+                v-if="picked.size"
+                type="button"
+                class="text-xs text-gray-600 underline dark:text-gray-300"
+                @click="picked.clear()"
+              >
+                {{ t('history.bulkReset') }}
+              </button>
+              <button
+                v-else
+                type="button"
+                data-testid="review-all-threads"
+                class="font-medium text-red-600 hover:underline dark:text-red-400"
+                @click="bulk = { scope: 'keys', key_ids: [historyKey.id] }"
+              >
+                {{ t('history.bulkKeyAll') }}
+              </button>
+            </div>
+            <p v-if="picked.size > 1000" role="alert">{{ t('history.bulkLimit') }}</p>
+          </div>
           <ul class="divide-y divide-gray-100 dark:divide-dark-600">
             <li
               v-for="item in data.items"
               :key="item.thread"
               class="flex flex-wrap items-center justify-between gap-2 py-3"
             >
-              <div>
-                <p class="font-mono font-medium">
-                  {{ t('history.threadRef', { id: item.thread.slice(0, 12) }) }}
-                </p>
-                <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                  {{ t('history.threadTime', { time: format(item.at), n: item.turns }) }}
-                </p>
-              </div>
+              <label class="flex min-w-0 cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  class="h-4 w-4 shrink-0 accent-primary-600"
+                  :checked="picked.has(item.thread)"
+                  @change="toggle(item, !picked.has(item.thread))"
+                />
+                <span>
+                  <span class="block font-mono font-medium">
+                    {{ t('history.threadRef', { id: item.thread.slice(0, 12) }) }}
+                  </span>
+                  <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">
+                    {{ t('history.threadTime', { time: format(item.at), n: item.turns }) }}
+                  </span>
+                </span>
+              </label>
               <button
+                v-if="!picked.size"
                 type="button"
                 class="py-2 text-sm font-medium text-red-600 hover:underline dark:text-red-400"
                 @click="selected = item"
@@ -142,6 +229,24 @@ onMounted(() => load(1))
       >
         {{ t('history.confirmRemove') }}
       </button>
+      <button
+        v-else-if="picked.size"
+        type="button"
+        data-testid="review-threads"
+        class="btn bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
+        :disabled="loading || picked.size > 1000"
+        @click="reviewSelection"
+      >
+        {{ t('history.bulkSelected', { n: picked.size }) }}
+      </button>
     </template>
   </BaseDialog>
+  <HistoryBulkDelete
+    v-if="bulk"
+    :user-id="userId"
+    :keys="[historyKey]"
+    :initial="bulk"
+    @close="closeBulk"
+    @deleted="deletedBulk"
+  />
 </template>

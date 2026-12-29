@@ -1,6 +1,6 @@
 <template>
   <BaseDialog
-    :show="!managing"
+    :show="!managing && !bulk"
     :title="t('history.pilot') + ' · #' + userId"
     width="wide"
     @close="!busy && emit('close')"
@@ -10,7 +10,21 @@
     </div>
     <p v-if="busy && !policy">{{ t('history.loading') }}</p>
     <form v-if="policy" id="history-policy" class="space-y-4 text-sm" @submit.prevent="submit">
-      <p class="text-gray-500 dark:text-gray-400">{{ t('history.adminNotice') }}</p>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <p class="min-w-0 flex-1 basis-80 text-gray-500 dark:text-gray-400">
+          {{ t('history.adminNotice') }}
+        </p>
+        <button
+          v-if="policy.keys.some((k) => k.used_bytes > 0)"
+          data-testid="history-bulk"
+          type="button"
+          class="btn btn-secondary text-red-600 dark:text-red-400"
+          :disabled="busy"
+          @click="bulk = true"
+        >
+          {{ t('history.bulk') }}
+        </button>
+      </div>
       <p
         v-if="policy.guard"
         role="status"
@@ -187,6 +201,14 @@
       </button>
     </template>
   </BaseDialog>
+  <HistoryBulkDelete
+    v-if="bulk && policy"
+    :key="userId"
+    :user-id="userId"
+    :keys="policy.keys"
+    @close="bulk = false"
+    @deleted="bulkDone"
+  />
   <HistoryThreadManager
     v-if="managing"
     :key="managing.id"
@@ -201,6 +223,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import HistoryDiagnostic from '@/components/common/HistoryDiagnostic.vue'
+import HistoryBulkDelete from './HistoryBulkDelete.vue'
 import HistoryThreadManager from './HistoryThreadManager.vue'
 import { historyApi, type HistoryKey, type HistoryPolicy } from '@/api/history'
 import { useAppStore } from '@/stores/app'
@@ -211,7 +234,13 @@ const app = useAppStore()
 const policy = ref<HistoryPolicy>()
 const busy = ref(false)
 const managing = ref<HistoryKey>()
+const bulk = ref(false)
 let usageChanged = false
+function bulkDone() {
+  bulk.value = false
+  usageChanged = true
+  void backToPolicy()
+}
 let original = new Map<number, Pick<HistoryKey, 'retention_days' | 'viewer_id'>>()
 const starting = computed(
   () => policy.value?.enabled && policy.value.keys.some((k) => k.allowed && k.authorized_start)

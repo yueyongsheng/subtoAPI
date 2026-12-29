@@ -74,3 +74,19 @@ describe('History policy transport', () => {
     })
   })
 })
+
+it('sends an explicit confirmation bound to the owner only for account scope', async () => {
+  client.post.mockResolvedValue({ data: {} })
+  await historyApi.bulkPreview(42, { scope: 'keys', key_ids: [11, 12] })
+  expect(client.post).toHaveBeenLastCalledWith('/admin/history/42/bulk-preview', {
+    scope: 'keys',
+    key_ids: [11, 12]
+  })
+  await historyApi.bulkDelete(42, { scope: 'account' }, 'review')
+  expect(client.post).toHaveBeenLastCalledWith('/admin/history/42/bulk-delete', {
+    scope: 'account',
+    confirm_user_id: 42,
+    confirm: true,
+    token: 'review'
+  })
+})

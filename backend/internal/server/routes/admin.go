@@ -44,6 +44,8 @@ func RegisterAdminRoutes(
 		if h.History != nil {
 			admin.GET("/history/:id", h.History.AdminSettings)
 			admin.PUT("/history/:id", h.History.AdminSave)
+			admin.POST("/history/:id/bulk-preview", panelRateLimiter.Heavy(), h.History.AdminBulkPreview)
+			admin.POST("/history/:id/bulk-delete", panelRateLimiter.Heavy(), h.History.AdminBulkDelete)
 			admin.GET("/history/:id/keys/:key/threads", panelRateLimiter.Heavy(), h.History.AdminThreads)
 			admin.DELETE("/history/:id/keys/:key/threads/:thread", h.History.AdminDelete)
 		}

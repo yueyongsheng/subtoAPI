@@ -25,6 +25,36 @@ export default {
   startedByAdmin:
     'An administrator started recording with prior authorization. You can stop at any time in Recording settings.',
   acceptStart: 'Agree and start recording',
+  bulk: 'Bulk delete conversations',
+  bulkPick: 'Select API keys',
+  bulkPickHint:
+    'Remove conversations for the selected keys across all dates. These selections do not change recording settings.',
+  bulkAccount: 'Clear all conversations for this account',
+  bulkAccountHint: 'Includes retained history for stopped and deleted keys.',
+  bulkKeyAll: 'Clear all conversations for this key',
+  bulkPage: 'Select this page',
+  bulkReset: 'Clear selection',
+  bulkSelected: 'Delete selected ({n})',
+  bulkNext: 'Review selection ({n})',
+  bulkReview: 'Review deletion',
+  bulkReviewing: 'Checking conversations and related reports…',
+  bulkKeys: 'Clear all conversations for the selected keys',
+  bulkThreads: 'Delete selected conversations',
+  bulkStats: '{keys} keys · {threads} conversations · {turns} turns',
+  bulkReports:
+    'This also deletes {n} entire AI reports that cite these turns, including multi-key reports.',
+  bulkKeep:
+    'Deletion is permanent. Keys, recording settings, usage and charges stay intact. Recording continues where enabled.',
+  bulkType: 'Enter account number {id} to confirm',
+  bulkRemove: 'Delete {n} conversations',
+  bulkRemoving: 'Deleting…',
+  bulkDone: 'Deleted {n} conversations with {turns} turns.',
+  bulkEmpty: 'No conversations to delete in this selection.',
+  bulkRetry:
+    'Review the selection again. If you lost the connection after submitting, refresh to verify the result first.',
+  bulkLimit:
+    'Select up to 1,000 items at once. A whole key or account can include any number of conversations.',
+  bulkAllDates: 'Includes all dates and all pages.',
   manage: 'Manage conversations',
   accountRef: 'Account #{id}',
   threadRef: 'Conversation ID {id}',

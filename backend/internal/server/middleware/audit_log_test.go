@@ -147,7 +147,7 @@ func TestPromptAuditMutationAuditRoutesHaveStableActionsAndOmitBodies(t *testing
 }
 
 func TestConversationAuditOmitsPrivateContent(t *testing.T) {
-	for _, route := range []string{"POST /api/v1/history/search", "PUT /api/v1/history/:key/:thread", "PUT /api/v1/admin/history/:id", "DELETE /api/v1/admin/history/:id/keys/:key/threads/:thread"} {
+	for _, route := range []string{"POST /api/v1/admin/history/:id/bulk-preview", "POST /api/v1/admin/history/:id/bulk-delete", "POST /api/v1/history/search", "PUT /api/v1/history/:key/:thread", "PUT /api/v1/admin/history/:id", "DELETE /api/v1/admin/history/:id/keys/:key/threads/:thread"} {
 		require.Contains(t, auditBodyOmittedRoutes, route)
 	}
 }

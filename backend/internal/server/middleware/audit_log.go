@@ -59,6 +59,7 @@ var auditExtraAllowedKeys = map[string]struct{}{
 	"all_groups": {}, "group_count": {}, "guard_endpoint_id": {},
 	"http_status": {}, "latency_ms": {}, "token_applied": {}, "retryable": {},
 	"event_id": {}, "requested_count": {}, "deleted_events": {}, "deleted_jobs": {},
+	"history_scope": {}, "key_count": {}, "thread_count": {}, "report_count": {},
 	"matched_count": {}, "snapshot_max_id": {}, "filter_hash": {}, "confirm": {},
 }
 
@@ -171,6 +172,8 @@ var auditActionOverrides = map[string]string{
 var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/history/summary/preview":                       {},
 	"POST /api/v1/history/summary/generate":                      {},
+	"POST /api/v1/admin/history/:id/bulk-preview":                {},
+	"POST /api/v1/admin/history/:id/bulk-delete":                 {},
 	"DELETE /api/v1/admin/history/:id/keys/:key/threads/:thread": {},
 	"POST /api/v1/history/search":                                {},
 	"PUT /api/v1/history/:key/:thread":                           {},

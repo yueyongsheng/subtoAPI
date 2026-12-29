@@ -57,7 +57,7 @@ func TestHistoryAdministrationRequiresAdminJWT(t *testing.T) {
 	for _, tc := range []struct{ role, method string }{
 		{"user", "jwt"}, {"admin", "admin_api_key"}, {"admin", "mcp_oauth"}, {"admin", ""}, {"", "jwt"},
 	} {
-		for _, action := range []gin.HandlerFunc{h.AdminDelete, h.AdminThreads, h.AdminSave, h.AdminSettings} {
+		for _, action := range []gin.HandlerFunc{h.AdminBulkPreview, h.AdminBulkDelete, h.AdminDelete, h.AdminThreads, h.AdminSave, h.AdminSettings} {
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
@@ -77,6 +77,13 @@ func TestHistoryDeletionRequiresExplicitAdminConfirmation(t *testing.T) {
 		method, body string
 		fn           gin.HandlerFunc
 	}{
+		{http.MethodPost, `{"scope":"keys","key_ids":[11],"token":"review"}`, h.AdminBulkDelete},
+		{http.MethodPost, `{"scope":"keys","key_ids":[11],"confirm":true}`, h.AdminBulkDelete},
+		{http.MethodPost, `{"scope":"account","confirm":true,"token":"review"}`, h.AdminBulkDelete},
+		{http.MethodPost, `{"scope":"account","confirm":true,"token":"review","confirm_user_id":2}`, h.AdminBulkDelete},
+		{http.MethodPost, `{"scope":"account","key_id":11}`, h.AdminBulkPreview},
+		{http.MethodPost, `{"scope":"account"}{}`, h.AdminBulkPreview},
+		{http.MethodPost, `{"scope":"keys","key_ids":[11],"confirm":true}`, h.AdminBulkPreview},
 		{http.MethodDelete, `{"last_id":1,"turns":1}`, h.AdminDelete},
 		{http.MethodDelete, `{"last_id":1,"turns":1,"confirm":false}`, h.AdminDelete},
 		{http.MethodPut, `{"title":null}`, h.Rename},

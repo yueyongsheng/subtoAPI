@@ -89,7 +89,35 @@ export interface ThreadPage {
   items: ThreadSummary[]
   more: boolean
 }
+export type BulkTarget =
+  | { scope: 'account' }
+  | { scope: 'keys'; key_ids: number[] }
+  | {
+      scope: 'threads'
+      key_ids: [number]
+      threads: Pick<ThreadSummary, 'thread' | 'last_id' | 'turns'>[]
+    }
+export interface BulkReview {
+  keys: number
+  threads: number
+  turns: number
+  reports: number
+  token?: string
+}
 export const historyApi = {
+  async bulkPreview(user: number, target: BulkTarget) {
+    return (await apiClient.post<BulkReview>(`/admin/history/${user}/bulk-preview`, target)).data
+  },
+  async bulkDelete(user: number, target: BulkTarget, token: string) {
+    return (
+      await apiClient.post<BulkReview>(`/admin/history/${user}/bulk-delete`, {
+        ...target,
+        confirm: true,
+        token,
+        ...(target.scope === 'account' ? { confirm_user_id: user } : {})
+      })
+    ).data
+  },
   async settings() {
     return (await apiClient.get<HistoryPolicy>('/history/settings')).data
   },

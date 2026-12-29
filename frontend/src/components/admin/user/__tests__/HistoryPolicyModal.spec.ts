@@ -4,13 +4,19 @@ import { createI18n } from 'vue-i18n'
 import HistoryPolicyModal from '../HistoryPolicyModal.vue'
 import history from '@/i18n/locales/zh/history'
 
-const { policy, configure, adminThreads, adminDelete } = vi.hoisted(() => ({
-  policy: vi.fn(),
-  configure: vi.fn(),
-  adminThreads: vi.fn(),
-  adminDelete: vi.fn()
+const { policy, configure, adminThreads, adminDelete, bulkPreview, bulkDelete } = vi.hoisted(
+  () => ({
+    policy: vi.fn(),
+    configure: vi.fn(),
+    adminThreads: vi.fn(),
+    adminDelete: vi.fn(),
+    bulkPreview: vi.fn(),
+    bulkDelete: vi.fn()
+  })
+)
+vi.mock('@/api/history', () => ({
+  historyApi: { policy, configure, adminThreads, adminDelete, bulkPreview, bulkDelete }
 }))
-vi.mock('@/api/history', () => ({ historyApi: { policy, configure, adminThreads, adminDelete } }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: vi.fn() }) }))
 
 describe('History policy disk status', () => {
@@ -157,5 +163,100 @@ describe('Admin history controls', () => {
     expect(adminDelete).toHaveBeenCalledWith(1, 11, row)
     expect(view.text()).toContain(history.missing)
     view.unmount()
+  })
+})
+
+const sample = { keys: 1, threads: 2, turns: 6, reports: 1, token: 'review' }
+async function openBulk() {
+  const v = mountPolicy({ used_bytes: 500, recording: true })
+  await flushPromises()
+  await v.get('[data-testid="history-bulk"]').trigger('click')
+  return v
+}
+describe('Bulk conversation removal', () => {
+  it('never converts an empty key selection to account deletion and preserves drafts', async () => {
+    const v = mountPolicy({ used_bytes: 500, recording: true })
+    await flushPromises()
+    await v.get('fieldset input[type=number]').setValue('888')
+    await v.get('[data-testid="history-bulk"]').trigger('click')
+    const next = v.get('[data-testid="review-keys"]')
+    expect(next.attributes('disabled')).toBeDefined()
+    await v.get('[data-testid="key-11"]').setValue(true)
+    bulkPreview.mockResolvedValueOnce(sample)
+    await next.trigger('click')
+    await flushPromises()
+    expect(bulkPreview).toHaveBeenLastCalledWith(1, { scope: 'keys', key_ids: [11] })
+    expect(v.text()).toContain('1 份')
+    expect(bulkDelete).not.toHaveBeenCalled()
+    policy.mockResolvedValueOnce({ used_bytes: 0, keys: [{ id: 11, used_bytes: 0 }] })
+    bulkDelete.mockResolvedValueOnce(sample)
+    const confirm = v.get('[data-testid="bulk-confirm"]')
+    await Promise.all([confirm.trigger('click'), confirm.trigger('click')])
+    await flushPromises()
+    expect(bulkDelete).toHaveBeenCalledTimes(1)
+    expect(bulkDelete).toHaveBeenCalledWith(1, { scope: 'keys', key_ids: [11] }, 'review')
+    expect((v.get('fieldset input[type=number]').element as HTMLInputElement).value).toBe('888')
+    expect(v.text()).not.toContain(history.manage)
+    v.unmount()
+  })
+  it('requires the account number and discards a rejected review', async () => {
+    const v = await openBulk()
+    bulkPreview.mockResolvedValueOnce(sample)
+    await v.get('[data-testid="review-account"]').trigger('click')
+    await flushPromises()
+    expect(bulkPreview).toHaveBeenLastCalledWith(1, { scope: 'account' })
+    const confirm = v.get('[data-testid="bulk-confirm"]')
+    await v.get('input').setValue('2')
+    expect(confirm.attributes('disabled')).toBeDefined()
+    await v.get('input').setValue('1')
+    bulkDelete.mockRejectedValueOnce(new Error('范围已变化'))
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(bulkDelete).toHaveBeenLastCalledWith(1, { scope: 'account' }, 'review')
+    expect(v.find('[data-testid="bulk-confirm"]').exists()).toBe(false)
+    expect(v.get('[role=alert]').text()).toContain('范围已变化')
+    v.unmount()
+  })
+  it('keeps reviewed thread metadata across pages and has a distinct all-pages action', async () => {
+    const v = mountPolicy({ used_bytes: 500, recording: true })
+    const row = (s: string, n: number) => ({
+      thread: s.repeat(64),
+      last_id: n,
+      turns: 1,
+      at: '2026-12-24T21:00:00Z'
+    })
+    adminThreads
+      .mockResolvedValueOnce({ items: [row('a', 2)], more: true })
+      .mockResolvedValueOnce({ items: [row('b', 1)], more: false })
+    const click = async (label: string) => {
+      await v
+        .findAll('button')
+        .find((b) => b.text() === label)!
+        .trigger('click')
+      await flushPromises()
+    }
+    await flushPromises()
+    await click(history.manage)
+    await v.get('[data-testid="select-page"]').setValue(true)
+    await click(history.older)
+    await v.get('li input').setValue(true)
+    bulkPreview.mockResolvedValueOnce(sample)
+    await v.get('[data-testid="review-threads"]').trigger('click')
+    await flushPromises()
+    expect(bulkPreview).toHaveBeenLastCalledWith(1, {
+      scope: 'threads',
+      key_ids: [11],
+      threads: [
+        { thread: 'a'.repeat(64), last_id: 2, turns: 1 },
+        { thread: 'b'.repeat(64), last_id: 1, turns: 1 }
+      ]
+    })
+    await click(history.cancel)
+    await click(history.bulkReset)
+    bulkPreview.mockResolvedValueOnce(sample)
+    await v.get('[data-testid="review-all-threads"]').trigger('click')
+    await flushPromises()
+    expect(bulkPreview).toHaveBeenLastCalledWith(1, { scope: 'keys', key_ids: [11] })
+    v.unmount()
   })
 })
