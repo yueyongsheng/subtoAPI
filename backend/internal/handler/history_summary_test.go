@@ -50,7 +50,8 @@ func TestHistorySummaryFinalText(t *testing.T) {
 func TestHistorySummaryGatewayFailureCategories(t *testing.T) {
 	for status, want := range map[int]error{200: conversation.ErrSummaryOutput, 401: conversation.ErrSummaryModel, 402: conversation.ErrSummaryBilling, 403: conversation.ErrSummaryModel, 408: context.DeadlineExceeded, 429: conversation.ErrSummaryRateLimit, 502: conversation.ErrSummaryUpstream, 504: context.DeadlineExceeded} {
 		response := &summaryResponse{status: status}
-		response.data.WriteString("private upstream message")
+		_, writeErr := response.data.WriteString("private upstream message")
+		require.NoError(t, writeErr)
 		txt, err := response.result(summaryModels[0])
 		require.Empty(t, txt)
 		require.ErrorIs(t, err, want)
