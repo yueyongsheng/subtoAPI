@@ -2,6 +2,9 @@ export default {
   title: 'Conversation history',
   description: 'Review your text questions and final AI answers by key.',
   pilot: 'History pilot',
+  aiSummary: 'AI summary',
+  allowSummary: 'Enable AI summaries for this customer',
+  summaryNotice: 'Usage is billed after customer confirmation. Turning this off invalidates and removes reports. History, recording and retention are unchanged.',
   adminNotice:
     'Select a key and confirm prior authorization to start recording. Otherwise the owner can opt in with one click. Deselecting a key stops recording and revokes access to it.',
   retention: 'Retention period',

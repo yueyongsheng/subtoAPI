@@ -169,6 +169,8 @@ var auditActionOverrides = map[string]string{
 // auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
 // 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
+	"POST /api/v1/history/summary/preview":                       {},
+	"POST /api/v1/history/summary/generate":                      {},
 	"DELETE /api/v1/admin/history/:id/keys/:key/threads/:thread": {},
 	"POST /api/v1/history/search":                                {},
 	"PUT /api/v1/history/:key/:thread":                           {},

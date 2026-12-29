@@ -27,18 +27,19 @@ type Key struct {
 	Generation      int64      `json:"generation"`
 }
 type Policy struct {
-	User     int64   `json:"user_id"`
-	Enabled  bool    `json:"enabled"`
-	Revision int64   `json:"revision"`
-	Quota    int     `json:"quota_mib"`
-	Warn     int     `json:"warn_percent"`
-	Used     int64   `json:"used_bytes"`
-	Keys     []Key   `json:"keys"`
-	Guard    string  `json:"guard"`
-	Disk     float64 `json:"disk_percent,omitempty"`
-	Dropped  int64   `json:"dropped,omitempty"`
-	Failures int64   `json:"failures,omitempty"`
-	Backlog  int64   `json:"queued_bytes,omitempty"`
+	SummaryEnabled *bool   `json:"summary_enabled,omitempty"`
+	User           int64   `json:"user_id"`
+	Enabled        bool    `json:"enabled"`
+	Revision       int64   `json:"revision"`
+	Quota          int     `json:"quota_mib"`
+	Warn           int     `json:"warn_percent"`
+	Used           int64   `json:"used_bytes"`
+	Keys           []Key   `json:"keys"`
+	Guard          string  `json:"guard"`
+	Disk           float64 `json:"disk_percent,omitempty"`
+	Dropped        int64   `json:"dropped,omitempty"`
+	Failures       int64   `json:"failures,omitempty"`
+	Backlog        int64   `json:"queued_bytes,omitempty"`
 }
 
 func (s *Service) Policy(ctx context.Context, user int64, admin bool) (Policy, error) {
@@ -49,9 +50,9 @@ func (s *Service) Policy(ctx context.Context, user int64, admin bool) (Policy, e
 	if s == nil || s.db == nil {
 		return p, errUnavailable
 	}
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(a.enabled,false),COALESCE(a.revision,0),COALESCE(a.quota_mib,2048),COALESCE(a.warn_percent,70),
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(a.enabled,false),COALESCE(a.summary_enabled,false) AND COALESCE(a.enabled,false),COALESCE(a.revision,0),COALESCE(a.quota_mib,2048),COALESCE(a.warn_percent,70),
  (SELECT COALESCE(SUM(used_bytes),0) FROM conversation_keys WHERE user_id=$1)
- FROM users u LEFT JOIN conversation_accounts a ON a.user_id=u.id WHERE u.id=$1 AND u.deleted_at IS NULL`, user).Scan(&p.Enabled, &p.Revision, &p.Quota, &p.Warn, &p.Used)
+ FROM users u LEFT JOIN conversation_accounts a ON a.user_id=u.id WHERE u.id=$1 AND u.deleted_at IS NULL`, user).Scan(&p.Enabled, &p.SummaryEnabled, &p.Revision, &p.Quota, &p.Warn, &p.Used)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrDenied
 	}
@@ -176,7 +177,7 @@ func (s *Service) Configure(ctx context.Context, actor int64, p Policy) error {
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE conversation_accounts SET enabled=$2,quota_mib=$3,warn_percent=$4,revision=revision+1 WHERE user_id=$1`, p.User, p.Enabled, p.Quota, p.Warn); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE conversation_accounts SET enabled=$2,quota_mib=$3,warn_percent=$4,summary_enabled=($2 AND COALESCE($5,summary_enabled)),revision=revision+1 WHERE user_id=$1`, p.User, p.Enabled, p.Quota, p.Warn, p.SummaryEnabled); err != nil {
 		return err
 	}
 	if previously && !p.Enabled {

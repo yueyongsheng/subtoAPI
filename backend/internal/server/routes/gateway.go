@@ -72,6 +72,12 @@ func RegisterGatewayRoutes(
 	// 计费读到的值和实际转发的值会分叉。对所有分组生效，紧跟在白名单准入之后、
 	// 合成路由改写之前，白名单的拒绝响应保持不变。
 	rejectConflictingFields := middleware.RejectConflictingRequestFields()
+	// Private in-process endpoint. Use the normal authentication, IP, group,
+	// quota, dispatch and billing path without logging decrypted conversation text.
+	if h != nil && h.History != nil && h.Gateway != nil && h.OpenAIGateway != nil && apiKeyAuth != nil {
+		h.History.BindSummaryGateway(apiKeyService, h.Gateway, h.OpenAIGateway, cfg.TrustForwardedIPForAPIKeyACL(),
+			groupBodyLimit, clientRequestID, endpointNorm, gin.HandlerFunc(apiKeyAuth), groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
+	}
 
 	// 单目标与账号池统一走 dispatcher：池候选全属 OpenAI 兼容族进 OpenAI
 	// CountTokens，其余（跨族池 / 非兼容族单目标）落通用网关。

@@ -32,6 +32,11 @@ func RegisterUserRoutes(
 			archive.PUT("/recording", h.History.Toggle)
 			archive.POST("/search", panelRateLimiter.Heavy(), h.History.Search)
 			archive.PUT("/:key/:thread", h.History.Rename)
+			archive.POST("/summary/preview", panelRateLimiter.Heavy(), h.History.SummaryPreview)
+			archive.POST("/summary/generate", panelRateLimiter.Heavy(), h.History.SummaryGenerate)
+			archive.GET("/summary/reports", h.History.SummaryReports)
+			archive.GET("/summary/reports/:report", h.History.SummaryReport)
+			archive.GET("/summary/reports/:report/source/:number", panelRateLimiter.Heavy(), h.History.SummarySource)
 		}
 		// 用户接口
 		user := authenticated.Group("/user")

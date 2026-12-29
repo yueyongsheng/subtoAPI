@@ -15,7 +15,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type HistoryHandler struct{ history *conversation.Service }
+type HistoryHandler struct {
+	history *conversation.Service
+	summary *historyGateway
+}
 
 type historyWriter struct {
 	gin.ResponseWriter
@@ -63,7 +66,11 @@ func (h *HistoryHandler) handle(c *gin.Context, admin bool, do func(context.Cont
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10)
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	timeout := 15 * time.Second
+	if c.FullPath() == "/api/v1/history/summary/preview" || c.FullPath() == "/api/v1/history/summary/generate" {
+		timeout = 110 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
 	data, err := do(ctx, sub.UserID)
 	switch {
@@ -73,6 +80,14 @@ func (h *HistoryHandler) handle(c *gin.Context, admin bool, do func(context.Cont
 		response.Forbidden(c, "无访问权限或授权已变更，请刷新页面")
 	case errors.Is(err, conversation.ErrInvalid):
 		response.BadRequest(c, "设置无效或版本已更新，请重新加载")
+	case errors.Is(err, conversation.ErrSummaryModel):
+		response.BadRequest(c, "该密钥暂无可用汇总模型或不支持所选强度，请更换结算密钥或模型")
+	case errors.Is(err, conversation.ErrSummaryBusy):
+		response.Error(c, http.StatusTooManyRequests, "已有汇总正在处理，请稍后查看历史报告")
+	case errors.Is(err, conversation.ErrSummarySize):
+		response.BadRequest(c, "问答过多，请缩短日期范围或减少所选密钥后重试")
+	case errors.Is(err, conversation.ErrScopeChanged):
+		response.Error(c, http.StatusConflict, "问答范围或任务状态已变化，请重新核对后确认")
 	case errors.Is(err, conversation.ErrNarrow):
 		response.BadRequest(c, "关键词搜索一次最多核对 50 轮，请缩短日期范围或指定模型")
 	default:

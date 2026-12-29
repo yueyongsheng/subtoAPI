@@ -62,6 +62,8 @@ type issue struct {
 	at    time.Time
 }
 type Service struct {
+	summaryCtx        context.Context
+	summarySlots      chan struct{}
 	finals            map[string]finalReceipt // owned exclusively by the serial archive worker
 	observed          sync.Map
 	handovers         []handover
@@ -92,6 +94,8 @@ func (s *Service) init(b bucket, key []byte, disk func() (float64, error)) {
 	s.bucket = b
 	s.setKey(key)
 	s.disk = disk
+	s.summaryCtx = context.Background()
+	s.summarySlots = make(chan struct{}, 2)
 	s.queue = make(chan candidate, 512)
 	s.slots = make(chan struct{}, 32)
 	s.readers = make(chan struct{}, 3)
@@ -99,6 +103,7 @@ func (s *Service) init(b bucket, key []byte, disk func() (float64, error)) {
 }
 func (s *Service) start() {
 	ctx, cancel := context.WithCancel(context.Background())
+	s.summaryCtx = ctx
 	s.stop = cancel
 	s.workers.Go(func() {
 		ticker := time.NewTicker(15 * time.Second)

@@ -205,6 +205,9 @@ func (s *Service) fetch(ctx context.Context, name string) ([]byte, error) {
 
 // Cleanup remains active while the disk guard or an account pauses ingestion.
 func (s *Service) sweep(ctx context.Context) error {
+	if err := s.sweepReports(ctx); err != nil {
+		s.failed("reports")
+	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM conversation_deleted_messages WHERE (api_key_id,match_id) IN (
  SELECT api_key_id,match_id FROM conversation_deleted_messages WHERE expires_at<=now() ORDER BY expires_at LIMIT 500 FOR UPDATE SKIP LOCKED)`); err != nil {
 		return err

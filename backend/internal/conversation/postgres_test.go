@@ -52,6 +52,10 @@ func isolated(t *testing.T) (*Service, *memoryStore) {
 	require.NoError(t, err)
 	_, err = db.Exec(string(ddl))
 	require.NoError(t, err)
+	ddl, err = os.ReadFile("../../migrations/255_history_summaries.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(ddl))
+	require.NoError(t, err)
 	s, m := sandbox(t)
 	s.db = db
 	s.refresh()

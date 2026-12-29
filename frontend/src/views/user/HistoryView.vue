@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
+import { nextTick, computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import HistorySummary from './HistorySummary.vue'
 import HistoryDiagnostic from '@/components/common/HistoryDiagnostic.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -22,6 +23,22 @@ const route = useRoute()
 const auth = useAuthStore()
 const app = useAppStore()
 const policy = ref<HistoryPolicy>()
+const summarizing = ref(false)
+let historyScroll = 0
+function enterSummary() {
+  historyScroll = window.scrollY
+  summarizing.value = true
+  void nextTick(() => window.scrollTo(0, 0))
+}
+function leaveSummary(revoked = false) {
+  summarizing.value = false
+  if (revoked) {
+    clear()
+    policy.value = undefined
+    error.value = t('history.accessChanged')
+  }
+  void nextTick(() => window.scrollTo(0, historyScroll))
+}
 const beijingNow = () => Date.now() + 8 * 3600000
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 const wholeDay = { from_time: '00:00', to_time: '23:59' }
@@ -329,6 +346,7 @@ async function save(action: 'start' | 'settings' | 'rename' | '' = modal.value) 
 watch(
   [() => auth.user?.id, () => auth.user?.conversation_history],
   () => {
+    summarizing.value = false
     clear()
     policy.value = undefined
     filter.value = undefined
@@ -348,7 +366,8 @@ onUnmounted(() => {
 
 <template>
   <AppLayout>
-    <div class="history space-y-4 text-sm text-gray-800 dark:text-gray-100">
+    <HistorySummary v-if="summarizing && policy?.summary_enabled && filter" :filter="filter" :keys="policy.keys.filter(k => k.owner && k.allowed && !k.retired)" @back="leaveSummary()" @revoked="leaveSummary(true)" />
+    <div v-show="!summarizing" class="history space-y-4 text-sm text-gray-800 dark:text-gray-100">
       <div
         v-if="error"
         role="alert"
@@ -401,6 +420,9 @@ onUnmounted(() => {
                 {{ t('history.settings') }}</button><span v-else-if="!key.owner" class="muted">{{
                 t('history.readonly')
               }}</span>
+              <button v-if="policy.summary_enabled && key.owner && filter" class="btn btn-primary w-full gap-1.5 sm:w-auto" :disabled="saving || loading || reading" @click="enterSummary">
+                <Icon name="sparkles" size="sm" />{{ t('history.aiSummary') }}
+              </button>
             </div>
           </div>
           <div

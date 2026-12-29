@@ -30,6 +30,14 @@
           t('history.account')
         }}</label
       >
+      <label class="flex items-center gap-3 rounded-xl border border-primary-100 bg-primary-50/70 p-4 dark:border-dark-600 dark:bg-dark-800">
+        <span class="min-w-0 flex-1">
+          <strong>{{ t('history.allowSummary') }}</strong>
+          <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{ t('history.summaryNotice') }}</span>
+        </span>
+        <input v-model="policy.summary_enabled" :disabled="!policy.enabled" type="checkbox" role="switch"
+          class="h-5 w-5 accent-primary-600" :aria-label="t('history.allowSummary')" />
+      </label>
       <div class="grid grid-cols-2 gap-3">
         <label
           >{{ t('history.ownerQuota')

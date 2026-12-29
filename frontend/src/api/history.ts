@@ -24,6 +24,7 @@ export interface HistoryKey {
   issue?: string
 }
 export interface HistoryPolicy {
+  summary_enabled?: boolean
   user_id: number
   revision: number
   enabled: boolean
@@ -170,6 +171,7 @@ export const historyApi = {
       await apiClient.put<HistoryPolicy>(`/admin/history/${user_id}`, {
         user_id,
         enabled,
+        summary_enabled: enabled && !!p.summary_enabled,
         revision,
         quota_mib,
         warn_percent,

@@ -2,6 +2,9 @@ export default {
   title: '对话历史',
   description: '按密钥查看你的文字提问和 AI 的最终文字答复。',
   pilot: '对话历史试点',
+  aiSummary: 'AI 智能汇总',
+  allowSummary: '为此客户开放 AI 智能汇总',
+  summaryNotice: '由客户确认后按量计费。关闭将使已有报告失效并清理，原对话记录、记录开关和保留期不变。',
   adminNotice:
     '勾选密钥后，已取得客户授权的可直接代开。仅保存试点资格时，客户可在对话历史页一键确认。取消勾选将停止记录并撤回该密钥的查看权限。',
   retention: '记录保留期',
