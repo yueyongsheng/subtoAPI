@@ -18,8 +18,10 @@ export interface HistoryKey {
   retention_days: number
   generation: number
   consented_at?: string
-  authorized_start?: boolean
-  authorized_resume?: boolean
+  admin_locked?: boolean
+  inactive?: boolean
+  changed_at?: string
+  changed_by?: 'admin' | 'owner'
   admin_started?: boolean
   retired?: boolean
   issue?: string
@@ -105,7 +107,56 @@ export interface BulkReview {
   reports: number
   token?: string
 }
+export type RecordTarget = { action: 'start' | 'close' } & (
+  | { scope: 'platform' }
+  | { scope: 'account'; user_id: number }
+  | { scope: 'keys'; user_id: number; key_ids: number[] }
+  | { scope: 'single'; user_id: number; key_ids: [number]; generation: number }
+)
+export interface RecordAccount {
+  user_id: number
+  total: number
+  recording: number
+  paused: number
+  startable: number
+  closable: number
+}
+export interface RecordReview {
+  accounts?: RecordAccount[]
+  affected: number
+  changed: number
+  paused: number
+  skipped: Record<string, number>
+  key_ids?: number[]
+  token?: string
+}
+export interface RecordEvent {
+  user_id: number
+  key_id: number
+  by: 'owner' | 'admin'
+  action: 'start' | 'close' | 'pause'
+  source: RecordTarget['scope']
+  at: string
+}
 export const historyApi = {
+  async recordPreview(target: RecordTarget) {
+    return (await apiClient.post<RecordReview>('/admin/history-controls/preview', target)).data
+  },
+  async recordApply(target: RecordTarget, token?: string) {
+    return (await apiClient.post<RecordReview>('/admin/history-controls/apply', {
+      ...target, confirm: true, ...(token ? { token } : {})
+    })).data
+  },
+  async recordEvents(adminUser?: number) {
+    const path = adminUser === undefined ? '/history/record-events' : `/admin/history-controls/events?user_id=${adminUser}`
+    return (await apiClient.get<RecordEvent[]>(path)).data
+  },
+  async pauseOwned(keys: HistoryKey[]) {
+    return (await apiClient.post<HistoryPolicy>('/history/pause-owned', {
+      confirm: true,
+      keys: keys.filter(k => k.owner && k.recording).map(({ id, generation }) => ({ id, generation }))
+    })).data
+  },
   async bulkPreview(user: number, target: BulkTarget) {
     return (await apiClient.post<BulkReview>(`/admin/history/${user}/bulk-preview`, target)).data
   },
@@ -170,35 +221,8 @@ export const historyApi = {
     const keys = p.keys
       .filter((k) => !k.retired)
       .map(
-        ({
-          id,
-          allowed,
-          viewer_id,
-          quota_mib,
-          retention_days,
+        ({ id, allowed, viewer_id, quota_mib, retention_days, generation }) => ({
           generation,
-          authorized_start,
-          authorized_resume,
-          consented_at,
-          recording
-        }) => ({
-          generation,
-          authorized_start: !!(
-            enabled &&
-            allowed &&
-            !recording &&
-            !consented_at &&
-            authorized_start
-          ),
-          authorized_resume: !!(
-            enabled &&
-            allowed &&
-            !recording &&
-            consented_at &&
-            generation > 0 &&
-            !authorized_start &&
-            authorized_resume
-          ),
           id,
           allowed,
           viewer_id: viewer_id || 0,

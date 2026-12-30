@@ -20,7 +20,7 @@ describe('History policy transport', () => {
     expect(await historyApi.models(draft, signal)).toEqual([])
   })
 
-  it('only sends explicit starts on eligible keys and skips retired credentials', async () => {
+  it('never sends switch fields from ordinary settings and skips retired credentials', async () => {
     client.put.mockResolvedValueOnce({ data: {} })
     const key = {
       id: 11,
@@ -58,20 +58,12 @@ describe('History policy transport', () => {
     await historyApi.configure(p)
     const [url, body] = client.put.mock.calls[0]
     expect(url).toBe('/admin/history/1')
-    expect(body.keys.map((k: typeof key) => [k.id, k.authorized_start])).toEqual([
-      [11, true],
-      [12, false],
-      [13, false],
-      [14, false],
-      [16, false],
-      [17, false],
-      [18, false],
-      [19, false]
-    ])
-    expect(body.keys.filter((k: { authorized_resume: boolean }) => k.authorized_resume)).toEqual([
-      expect.objectContaining({ id: 17, generation: 1, authorized_start: false })
-    ])
-    expect(body.keys[0]).not.toHaveProperty('recording')
+    expect(body.keys.map((k: typeof key) => k.id)).toEqual([11, 12, 13, 14, 16, 17, 18, 19])
+    for (const k of body.keys) {
+      expect(k).not.toHaveProperty('authorized_start')
+      expect(k).not.toHaveProperty('authorized_resume')
+      expect(k).not.toHaveProperty('recording')
+    }
     expect(body.keys[0]).not.toHaveProperty('name')
   })
   it('has only an admin delete method and submits the reviewed snapshot', async () => {

@@ -19,6 +19,7 @@ const queueLimit = 32 * mib
 const legacyNoticeVersion = "history-v1"
 const noticeVersion = "history-v2-owner"
 const adminNoticeVersion = "history-v2-admin"
+const managedNoticeVersion = "history-v3-managed"
 
 // Pace this pilot even when the bucket is unusually fast. The minimum gaps
 // apply only to background work and history reads, never to a gateway worker.
@@ -360,7 +361,7 @@ func (s *Service) verify(ctx context.Context, q rowQuery, a candidate, requests 
 	var total, key int64
 	query := `SELECT a.quota_mib::bigint*1048576,k.quota_mib::bigint*1048576
  FROM conversation_accounts a JOIN conversation_keys k ON a.user_id=k.user_id JOIN api_keys p ON p.id=k.api_key_id AND p.user_id=k.user_id JOIN users u ON u.id=k.user_id
- WHERE a.user_id=$1 AND a.enabled AND k.api_key_id=$2 AND k.generation=$3 AND k.scope=$4 AND k.allowed AND k.recording AND k.consent_at<=$5 AND k.consent_version IN ($6,$10,$11)
+ WHERE a.user_id=$1 AND a.enabled AND k.api_key_id=$2 AND k.generation=$3 AND k.scope=$4 AND k.allowed AND k.recording AND k.consent_at<=$5 AND k.consent_version IN ($6,$10,$11,$14) AND NOT k.admin_locked
  AND p.deleted_at IS NULL AND p.status='active' AND u.deleted_at IS NULL AND u.status='active' AND NOT EXISTS (SELECT 1 FROM conversation_requests WHERE api_key_id=$2 AND request_id=ANY($7::text[]))
  AND ($12='' OR NOT EXISTS (SELECT 1 FROM conversation_requests r JOIN conversation_turns t ON t.id=r.turn_id
    WHERE r.api_key_id=$2 AND r.response_ref=$12 AND t.thread_id=$13 AND t.match_id=$8))
@@ -370,7 +371,7 @@ func (s *Service) verify(ctx context.Context, q rowQuery, a candidate, requests 
 		query += " FOR UPDATE OF k"
 	}
 	err := q.QueryRowContext(ctx, query,
-		g.owner, g.key, g.generation, g.scope, a.started, noticeVersion, pq.Array(requests), a.match, a.identified, legacyNoticeVersion, adminNoticeVersion, a.response, a.thread).Scan(&total, &key)
+		g.owner, g.key, g.generation, g.scope, a.started, noticeVersion, pq.Array(requests), a.match, a.identified, legacyNoticeVersion, adminNoticeVersion, a.response, a.thread, managedNoticeVersion).Scan(&total, &key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
 	}

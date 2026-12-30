@@ -4,18 +4,20 @@ import { createI18n } from 'vue-i18n'
 import HistoryPolicyModal from '../HistoryPolicyModal.vue'
 import history from '@/i18n/locales/zh/history'
 
-const { policy, configure, adminThreads, adminDelete, bulkPreview, bulkDelete } = vi.hoisted(
+const { policy, configure, adminThreads, adminDelete, bulkPreview, bulkDelete, recordApply, recordPreview } = vi.hoisted(
   () => ({
     policy: vi.fn(),
     configure: vi.fn(),
     adminThreads: vi.fn(),
     adminDelete: vi.fn(),
     bulkPreview: vi.fn(),
+    recordApply: vi.fn(),
+    recordPreview: vi.fn(),
     bulkDelete: vi.fn()
   })
 )
 vi.mock('@/api/history', () => ({
-  historyApi: { policy, configure, adminThreads, adminDelete, bulkPreview, bulkDelete }
+  historyApi: { policy, configure, adminThreads, adminDelete, bulkPreview, bulkDelete, recordApply, recordPreview }
 }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: vi.fn() }) }))
 
@@ -100,79 +102,61 @@ function mountPolicy(key = {}) {
 }
 
 describe('Admin history controls', () => {
-  it('requires express authorization and clears it if the scope changes', async () => {
-    const view = mountPolicy()
+  it('starts a customer-paused key directly and reads back the committed state', async () => {
+    const v = mountPolicy({ consented_at: 'past', changed_by: 'owner' })
     await flushPromises()
-    const check = view.findAll('fieldset input[type=checkbox]')[1]
-    expect(view.text()).toContain(history.pendingConsent)
-    expect(view.text()).not.toContain(history.saveAndStart)
-    await check.setValue(true)
-    expect(view.text()).toContain(history.saveAndStart)
-    await view.get('fieldset select').setValue('15')
-    expect(view.text()).not.toContain(history.saveAndStart)
-    await check.setValue(true)
-    await view.findAll('fieldset input[type=number]')[1].setValue('7')
-    expect(view.text()).not.toContain(history.saveAndStart)
-    await check.setValue(true)
-    configure.mockResolvedValueOnce({ keys: [{ id: 11, recording: true, admin_started: true }] })
-    await view.get('#history-policy').trigger('submit')
+    expect(v.text()).toContain(history.ctlPaused)
+    expect(v.find('[data-testid="resume-11"]').exists()).toBe(false)
+    recordApply.mockResolvedValueOnce({ changed: 1 })
+    policy.mockResolvedValueOnce({ user_id: 1, enabled: true, keys: [{ id: 11, allowed: true, recording: true, generation: 3 }], guard: '' })
+    await v.get('[data-testid="switch-11"]').trigger('click')
     await flushPromises()
-    expect(configure.mock.calls[0][0].keys[0]).toMatchObject({
-      authorized_start: true,
-      viewer_id: 7,
-      retention_days: 15
-    })
-    expect(view.emitted('close')).toHaveLength(1)
-    view.unmount()
+    expect(recordApply).toHaveBeenLastCalledWith({ scope: 'single', user_id: 1, key_ids: [11], generation: 2, action: 'start' }, undefined)
+    expect(v.get('[data-testid="switch-11"]').text()).toBe(history.ctlClose)
+    v.unmount()
   })
-  it('leaves customer-stopped keys off on an ordinary save', async () => {
-    const view = mountPolicy({ consented_at: '2026-12-25' })
+  it('separates ordinary configuration from recording', async () => {
+    const v = mountPolicy({ consented_at: 'past' })
     await flushPromises()
-    const resume = view.get('[data-testid="resume-11"]')
-    expect((resume.element as HTMLInputElement).checked).toBe(false)
-    expect(view.text()).toContain(history.resumeAttestation)
-    await view.findAll('fieldset input[type=number]')[0].setValue('600')
-    expect(view.text()).not.toContain(history.saveAndResume)
-    configure.mockResolvedValueOnce({ keys: [] })
-    await view.get('#history-policy').trigger('submit')
+    await v.get('[data-testid="ctlSettings"]').trigger('click')
+    await v.get('fieldset select').setValue('15')
+    expect(v.get('[data-testid="ctlKeys"]').attributes('disabled')).toBeDefined()
+    configure.mockResolvedValueOnce({})
+    policy.mockResolvedValueOnce({ enabled: true, keys: [], guard: '' })
+    await v.get('#history-policy').trigger('submit')
     await flushPromises()
-    expect(configure.mock.calls.at(-1)?.[0].keys[0].authorized_resume).toBeFalsy()
-    view.unmount()
+    expect(configure.mock.calls.at(-1)?.[0].keys[0]).not.toHaveProperty('authorized_resume')
+    v.unmount()
   })
-  it('resumes only after fresh authorization and verifies the server response', async () => {
-    const view = mountPolicy({ consented_at: '2026-12-25' })
+  it('binds selection to a review and discards a stale submission', async () => {
+    const v = mountPolicy({ recording: true })
     await flushPromises()
-    const resume = () => view.get('[data-testid="resume-11"]')
-    await resume().setValue(true)
-    expect(view.text()).toContain(history.saveAndResume)
-    await view.get('fieldset select').setValue('15')
-    expect(view.find('[data-testid="resume-11"]').exists()).toBe(false)
-    expect(view.text()).toContain(history.scopeRestart)
-    await view.get('fieldset select').setValue('7')
-    expect((resume().element as HTMLInputElement).checked).toBe(false)
-    await resume().setValue(true)
-    await view.get('fieldset input[type=checkbox]').setValue(false)
-    await view.get('fieldset input[type=checkbox]').setValue(true)
-    expect((resume().element as HTMLInputElement).checked).toBe(false)
-    await resume().setValue(true)
-    configure.mockResolvedValueOnce({ keys: [{ id: 11, recording: true, admin_started: true }] })
-    await view.get('#history-policy').trigger('submit')
+    const next = v.get('[data-testid="record-selected-close"]')
+    expect(next.attributes('disabled')).toBeDefined()
+    await v.get('[data-testid="choose-11"]').setValue(true)
+    recordPreview.mockResolvedValueOnce({ affected: 1, changed: 1, token: 'checked', skipped: {}, paused: 0 })
+    await next.trigger('click')
     await flushPromises()
-    expect(configure.mock.calls.at(-1)?.[0].keys[0]).toMatchObject({ authorized_resume: true, generation: 2 })
-    expect(view.emitted('close')).toHaveLength(1)
-    view.unmount()
+    const target = { scope: 'keys', user_id: 1, key_ids: [11], action: 'close' }
+    expect(recordPreview).toHaveBeenLastCalledWith(target)
+    recordApply.mockRejectedValueOnce(new Error('conflict'))
+    await v.get('[data-testid="record-confirm"]').trigger('click')
+    await flushPromises()
+    expect(recordApply).toHaveBeenLastCalledWith(target, 'checked')
+    expect(v.find('[data-testid="record-confirm"]').exists()).toBe(false)
+    expect(v.text()).toContain(history.ctlReload)
+    v.unmount()
   })
-  it('does not report success if the selected key remained stopped', async () => {
-    const view = mountPolicy({ consented_at: 'previous' })
+  it('isolates platform actions and refuses inactive keys', async () => {
+    const v = mountPolicy({ inactive: true })
     await flushPromises()
-    await view.get('[data-testid="resume-11"]').setValue(true)
-    configure.mockResolvedValueOnce({ keys: [{ id: 11, recording: false }] })
-    policy.mockResolvedValueOnce({ keys: [], guard: '' })
-    await view.get('#history-policy').trigger('submit')
+    expect(v.get('[data-testid="switch-11"]').attributes('disabled')).toBeDefined()
+    recordPreview.mockResolvedValueOnce({ accounts: [{ user_id: 3, total: 2, startable: 1 }] })
+    await v.get('[data-testid="ctlPlatform"]').trigger('click')
     await flushPromises()
-    expect(view.get('[role=alert]').text()).toContain(history.startFailed)
-    expect(view.emitted('close')).toBeUndefined()
-    view.unmount()
+    expect(recordPreview).toHaveBeenLastCalledWith({ scope: 'platform', action: 'start' })
+    expect(v.text()).toContain('#3')
+    v.unmount()
   })
   it('previews only metadata and requires a second action before deleting one thread', async () => {
     const view = mountPolicy({ used_bytes: 1024, retired: true, allowed: false })
@@ -183,7 +167,7 @@ describe('Admin history controls', () => {
     const click = async (label: string) => {
       await view
         .findAll('button')
-        .find((b) => b.text() === label)!
+        .find((b) => b.text() === label || (label === history.manage && b.text().includes(label)))!
         .trigger('click')
       await flushPromises()
     }
@@ -271,7 +255,7 @@ describe('Bulk conversation removal', () => {
     const click = async (label: string) => {
       await v
         .findAll('button')
-        .find((b) => b.text() === label)!
+        .find((b) => b.text() === label || (label === history.manage && b.text().includes(label)))!
         .trigger('click')
       await flushPromises()
     }

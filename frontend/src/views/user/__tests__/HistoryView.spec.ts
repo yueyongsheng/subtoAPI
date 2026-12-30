@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   search: vi.fn(),
   models: vi.fn(),
   toggle: vi.fn(),
+  pauseOwned: vi.fn(),
   rename: vi.fn()
 }))
 vi.mock('@/api/history', () => ({ historyApi: api }))
@@ -94,6 +95,25 @@ async function chooseModel(label: string) {
 }
 
 describe('Conversation history', () => {
+  it('shows an admin closure without the owner start button and retains history', async () => {
+    api.settings.mockResolvedValue({ ...policy, keys: [{ ...keys[0], admin_locked: true }] })
+    view = render()
+    await flushPromises()
+    expect(view.text()).toContain(history.ctlLockedHint)
+    expect(view.text()).not.toContain(history.acceptStart)
+    expect(view.text()).toContain('question 11')
+  })
+  it('only pauses owned keys from the visible snapshot', async () => {
+    const live = { ...keys[0], recording: true }
+    api.settings.mockResolvedValue({ ...policy, keys: [live, { ...keys[1], recording: true, owner: false }] })
+    api.pauseOwned.mockResolvedValue(policy)
+    view = render()
+    await flushPromises()
+    await view.get('[data-testid="pause-owned"]').trigger('click')
+    await view.get('#history-confirm').trigger('submit')
+    await flushPromises()
+    expect(api.pauseOwned).toHaveBeenCalledWith([live])
+  })
   it('loads models on demand, searches locally and applies the choice only on submit', async () => {
     view = render()
     await flushPromises()

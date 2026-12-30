@@ -1,7 +1,7 @@
 <template>
   <BaseDialog
-    :show="!managing && !bulk"
-    :title="t('history.pilot') + ' · #' + userId"
+    :show="!managing && !bulk && !events"
+    :title="t('history.pilot')"
     width="wide"
     @close="!busy && emit('close')"
   >
@@ -9,22 +9,12 @@
       {{ error }} <button class="underline" @click="load">{{ t('history.retry') }}</button>
     </div>
     <p v-if="busy && !policy">{{ t('history.loading') }}</p>
-    <form v-if="policy" id="history-policy" class="space-y-4 text-sm" @submit.prevent="submit">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <p class="min-w-0 flex-1 basis-80 text-gray-500 dark:text-gray-400">
-          {{ t('history.adminNotice') }}
-        </p>
-        <button
-          v-if="policy.keys.some((k) => k.used_bytes > 0)"
-          data-testid="history-bulk"
-          type="button"
-          class="btn btn-secondary text-red-600 dark:text-red-400"
-          :disabled="busy"
-          @click="bulk = true"
-        >
-          {{ t('history.bulk') }}
-        </button>
+    <div v-if="policy" class="space-y-4 text-sm">
+      <div v-if="!reviewing" class="flex flex-wrap items-center gap-2 border-b border-gray-200 pb-3 dark:border-dark-600">
+        <button v-for="tab in tabs" :key="tab" type="button" class="rounded-lg px-3 py-2 text-sm font-medium" :data-testid="tab" :class="mode === tab ? 'bg-primary-50 text-primary-700' : 'text-gray-600 dark:text-gray-300'" :disabled="busy || dirty" @click="mode = tab">{{ t('history.' + tab) }}</button>
+        <button type="button" class="ml-auto text-xs text-primary-600" :disabled="busy" @click="events = true">{{ t('history.ctlLog') }}</button>
       </div>
+      <p v-if="dirty" class="text-xs text-amber-700">{{ t('history.ctlDraft') }}</p>
       <p
         v-if="policy.guard"
         role="status"
@@ -39,8 +29,15 @@
       >
         {{ t('history.diskWarning') }}
       </p>
+      <HistoryRecordControls v-if="mode !== 'ctlSettings'" :key="mode + ':' + serial" :policy="policy" :platform="mode === 'ctlPlatform'" :busy="busy" @busy="busy = $event" @review="reviewing = $event" @account="changeAccount" @settings="mode = 'ctlSettings'" @reload="load" />
+      <div v-if="mode !== 'ctlPlatform' && !reviewing" class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs text-gray-500">{{ t('history.ctlCurrent', { id: userId }) }} · {{ t('history.storage', { used: mib(policy.used_bytes), limit: policy.quota_mib }) }}</span>
+        <button v-if="policy.keys.some((k) => k.used_bytes > 0)" data-testid="history-bulk" type="button" class="btn btn-secondary text-red-600 dark:text-red-400" :disabled="busy" @click="bulk = true">{{ t('history.bulk') }}</button>
+      </div>
+      <form v-show="mode === 'ctlSettings'" id="history-policy" class="space-y-4" @submit.prevent="submit">
+      <p class="text-xs leading-5 text-gray-500">{{ t('history.adminNotice') }}</p>
       <label class="flex items-center gap-2 font-medium"
-        ><input type="checkbox" v-model="policy.enabled" @change="clearStarts" />{{
+        ><input type="checkbox" v-model="policy.enabled" />{{
           t('history.account')
         }}</label
       >
@@ -87,7 +84,6 @@
               type="checkbox"
               v-model="key.allowed"
               :disabled="key.retired"
-              @change="clearGrant(key)"
             /><span class="break-all">{{ key.name }} · #{{ key.id }}</span></label
           >
           <span class="text-xs text-gray-500 dark:text-gray-400"
@@ -116,7 +112,6 @@
             }}<select
               class="input mt-1"
               v-model.number="key.retention_days"
-              @change="clearGrant(key)"
             >
               <option v-for="n in [7, 15, 30]" :key="n" :value="n">
                 {{ t('history.days', { n }) }}
@@ -128,65 +123,16 @@
             }}<input
               class="input mt-1"
               v-model.number="key.viewer_id"
-              @input="clearGrant(key)"
               min="0"
               type="number"
           /></label>
         </div>
-        <div v-if="policy.enabled && key.allowed && !key.retired">
-          <label
-            v-if="!key.recording && !key.consented_at"
-            class="flex items-start gap-2 rounded-lg bg-primary-50 p-3 text-sm dark:bg-primary-900/20"
-          >
-            <input
-              type="checkbox"
-              class="mt-1 shrink-0"
-              v-model="key.authorized_start"
-              :disabled="!!policy.guard"
-            />
-            <span
-              >{{ t('history.attestation') }}
-              <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{
-                t('history.noAttestation')
-              }}</span>
-            </span>
-          </label>
-          <label
-            v-else-if="!key.recording && enrolled.has(key.id) && !scopeChanged(key)"
-            class="flex items-start gap-2 rounded-lg bg-primary-50 p-3 text-sm dark:bg-primary-900/20"
-          >
-            <input
-              v-model="key.authorized_resume"
-              :data-testid="'resume-' + key.id"
-              type="checkbox"
-              class="mt-1 shrink-0"
-              :disabled="!!policy.guard || busy"
-            />
-            <span>
-              {{ t('history.resumeAttestation') }}
-              <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">{{
-                t('history.resumeHint')
-              }}</span>
-            </span>
-          </label>
-          <p
-            v-else-if="!key.recording || scopeChanged(key)"
-            class="text-xs text-amber-700 dark:text-amber-300"
-          >
-            {{ t('history.scopeRestart') }}
-          </p>
-        </div>
-        <button
-          v-if="key.used_bytes > 0"
-          type="button"
-          class="text-sm font-medium text-primary-700 hover:underline dark:text-primary-300"
-          :disabled="busy"
-          @click="managing = key"
-        >
-          {{ t('history.manage') }}
-        </button>
       </fieldset>
-      <section
+      </form>
+      <div v-if="mode !== 'ctlPlatform' && !reviewing && policy.keys.some(k => k.used_bytes > 0)" class="flex flex-wrap gap-2">
+        <button v-for="k in policy.keys.filter(k => k.used_bytes > 0)" :key="k.id" type="button" :disabled="busy" class="inline-flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs dark:border-dark-600" @click="managing = k"><span class="max-w-40 truncate">{{ k.name }} · #{{ k.id }}</span><span class="text-primary-600">{{ t('history.manage') }}</span></button>
+      </div>
+      <section v-if="mode !== 'ctlPlatform' && !reviewing"
         class="space-y-1 rounded-lg bg-gray-50 p-3 text-xs text-gray-600 dark:bg-dark-700 dark:text-gray-300"
       >
         <h4 class="font-medium">
@@ -204,21 +150,23 @@
           }}
         </p>
       </section>
-    </form>
+    </div>
     <template #footer>
       <button class="btn btn-secondary" :disabled="busy" @click="emit('close')">
-        {{ t('history.cancel') }}
+        {{ t(mode === 'ctlSettings' ? 'history.cancel' : 'history.ctlBack') }}
       </button>
       <button
         class="btn btn-primary"
+        v-if="mode === 'ctlSettings'"
         form="history-policy"
         :disabled="busy || !policy"
         type="submit"
       >
-        {{ t(saveLabel) }}
+        {{ t('history.save') }}
       </button>
     </template>
   </BaseDialog>
+  <HistoryRecordEvents v-if="events" :admin-user="mode === 'ctlPlatform' ? 0 : userId" @close="events = false" />
   <HistoryBulkDelete
     v-if="bulk && policy"
     :key="userId"
@@ -241,6 +189,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import HistoryDiagnostic from '@/components/common/HistoryDiagnostic.vue'
+import HistoryRecordEvents from '@/components/common/HistoryRecordEvents.vue'
+import HistoryRecordControls from './HistoryRecordControls.vue'
 import HistoryBulkDelete from './HistoryBulkDelete.vue'
 import HistoryThreadManager from './HistoryThreadManager.vue'
 import { historyApi, type HistoryKey, type HistoryPolicy } from '@/api/history'
@@ -250,6 +200,24 @@ const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const app = useAppStore()
 const policy = ref<HistoryPolicy>()
+const userId = ref(props.userId)
+const events = ref(false)
+const reviewing = ref(false)
+const tabs = ['ctlKeys', 'ctlPlatform', 'ctlSettings'] as const
+const mode = ref<(typeof tabs)[number]>('ctlKeys')
+const serial = ref(0)
+const saved = ref('')
+function settings(p: HistoryPolicy) {
+  return JSON.stringify([p.enabled, p.summary_enabled, p.warn_percent, p.quota_mib, p.keys.filter(k => !k.retired).map(k => [k.id, k.allowed, k.quota_mib, k.viewer_id, k.retention_days])])
+}
+const dirty = computed(() => !!policy.value && saved.value !== settings(policy.value))
+function changeAccount(id: number) {
+  if (dirty.value || busy.value) return
+  mode.value = 'ctlKeys'
+  policy.value = undefined
+  userId.value = id
+  void load()
+}
 const busy = ref(false)
 const managing = ref<HistoryKey>()
 const bulk = ref(false)
@@ -260,26 +228,6 @@ function bulkDone() {
   void backToPolicy()
 }
 let original = new Map<number, Pick<HistoryKey, 'retention_days' | 'viewer_id'>>()
-let enrolled = new Set<number>()
-const requested = computed(() => {
-  const p = policy.value
-  if (!p?.enabled) return []
-  return p.keys.filter((k) => k.allowed && !k.retired && (k.authorized_start || k.authorized_resume))
-})
-const saveLabel = computed(() => {
-  const start = requested.value.some((k) => k.authorized_start)
-  const resume = requested.value.some((k) => k.authorized_resume)
-  if (start && resume) return 'history.saveBoth'
-  if (resume) return 'history.saveAndResume'
-  return start ? 'history.saveAndStart' : 'history.save'
-})
-function clearGrant(key: HistoryKey) {
-  key.authorized_start = false
-  key.authorized_resume = false
-}
-function clearStarts() {
-  policy.value?.keys.forEach(clearGrant)
-}
 function scopeChanged(key: HistoryKey) {
   const before = original.get(key.id)
   return (
@@ -291,8 +239,7 @@ function status(key: HistoryKey) {
   const p = policy.value
   if (key.retired) return 'retired'
   if (!p?.enabled || !key.allowed) return 'off'
-  if (key.authorized_resume) return 'willResume'
-  if (key.authorized_start) return 'willStart'
+  if (key.admin_locked) return 'ctlLocked'
   if (key.recording && scopeChanged(key)) return 'willPause'
   if (!key.recording) return key.consented_at ? 'stopped' : 'pendingConsent'
   if (p.guard || p.used_bytes >= p.quota_mib * 1048576 || key.used_bytes >= key.quota_mib * 1048576)
@@ -306,7 +253,7 @@ async function backToPolicy() {
   busy.value = true
   try {
     // Refresh only usage. Keep unsaved edits and the original revision checks.
-    const fresh = await historyApi.policy(props.userId)
+    const fresh = await historyApi.policy(userId.value)
     draft.used_bytes = fresh.used_bytes
     const sizes = new Map(fresh.keys.map((k) => [k.id, k.used_bytes]))
     draft.keys = draft.keys.filter((k) => !k.retired || sizes.has(k.id))
@@ -328,9 +275,9 @@ async function load() {
   busy.value = true
   error.value = ''
   try {
-    policy.value = await historyApi.policy(props.userId)
-    enrolled = new Set(policy.value.enabled ? policy.value.keys.filter((k) => k.allowed).map((k) => k.id) : [])
-    clearStarts()
+    policy.value = await historyApi.policy(userId.value)
+    serial.value++
+    saved.value = settings(policy.value)
     original = new Map(
       policy.value.keys.map((k) => [
         k.id,
@@ -349,22 +296,11 @@ async function submit() {
   busy.value = true
   error.value = ''
   try {
-    const starts = requested.value.map((k) => k.id)
-    const resumed = requested.value.some((k) => k.authorized_resume)
-    const result = await historyApi.configure(policy.value)
-    if (
-      starts.length &&
-      !starts.every((id) => result.keys.some((k) => k.id === id && k.recording && k.admin_started))
-    ) {
-      await load()
-      error.value = t('history.startFailed')
-      return
-    }
-    const message = resumed ? 'history.recordingResumed' : starts.length ? 'history.started' : 'history.confirmed'
-    app.showSuccess(t(message))
-    emit('close')
+    await historyApi.configure(policy.value)
+    app.showSuccess(t('history.confirmed'))
+    mode.value = 'ctlKeys'
+    await load()
   } catch (e) {
-    clearStarts()
     error.value = (e as Error).message || t('history.error')
   } finally {
     busy.value = false

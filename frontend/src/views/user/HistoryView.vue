@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import HistorySummary from './HistorySummary.vue'
+import HistoryRecordEvents from '@/components/common/HistoryRecordEvents.vue'
 import HistoryDiagnostic from '@/components/common/HistoryDiagnostic.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -65,7 +66,12 @@ const loading = ref(false)
 const reading = ref(false)
 const saving = ref(false)
 const error = ref('')
-const modal = ref<'' | 'rename' | 'settings'>('')
+const showEvents = ref(false)
+const otherChanges = computed(() => policy.value?.keys.filter(k =>
+  k.owner && k.id !== key.value?.id && k.changed_by === 'admin' && k.changed_at
+).sort((a, b) => Date.parse(b.changed_at!) - Date.parse(a.changed_at!))[0])
+const modal = ref<'' | 'rename' | 'settings' | 'ctlPauseAll'>('')
+const recordingKeys = computed(() => policy.value?.keys.filter(k => k.owner && k.recording) ?? [])
 const name = ref('')
 const formatSecond = (value: string) =>
   new Date(value).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' })
@@ -314,17 +320,22 @@ function reset() {
   Object.assign(draft, initial())
   void query()
 }
-async function save(action: 'start' | 'settings' | 'rename' | '' = modal.value) {
+async function save(action: 'start' | 'settings' | 'ctlPauseAll' | 'rename' | '' = modal.value) {
   const active = key.value
   const row = selected.value
   const userId = auth.user?.id
   const sameAccount = () => key.value?.id === active?.id && auth.user?.id === userId
   if (saving.value || !active?.owner || !action) return
-  if (action === 'start' && (active.recording || guard.value)) return
+  if (action === 'start' && (active.recording || active.admin_locked || active.inactive || guard.value)) return
   if (action === 'settings' && !active.recording) return
   saving.value = true
   try {
-    if (action === 'settings' || action === 'start') {
+    if (action === 'ctlPauseAll') {
+      if (!recordingKeys.value.length) return
+      const result = await historyApi.pauseOwned(recordingKeys.value)
+      if (!sameAccount()) return
+      policy.value = result
+    } else if (action === 'settings' || action === 'start') {
       const result = await historyApi.toggle(active, action === 'start')
       if (!sameAccount()) return
       policy.value = result
@@ -347,6 +358,8 @@ watch(
   [() => auth.user?.id, () => auth.user?.conversation_history],
   () => {
     summarizing.value = false
+    showEvents.value = false
+    modal.value = ''
     clear()
     policy.value = undefined
     filter.value = undefined
@@ -420,6 +433,8 @@ onUnmounted(() => {
                 {{ t('history.settings') }}</button><span v-else-if="!key.owner" class="muted">{{
                 t('history.readonly')
               }}</span>
+              <button v-if="key.owner && recordingKeys.length > 0" class="text-sm text-primary-600" data-testid="pause-owned" :disabled="saving || loading" @click="dialog('ctlPauseAll')">{{ t('history.ctlPauseAll') }}</button>
+              <button v-if="key.owner" class="text-sm text-primary-600" :disabled="saving" @click="showEvents = true">{{ t('history.ctlLog') }}</button>
               <button v-if="policy.summary_enabled && key.owner && filter" class="btn btn-primary w-full gap-1.5 sm:w-auto" :disabled="saving || loading || reading" @click="enterSummary">
                 <Icon name="sparkles" size="sm" />{{ t('history.aiSummary') }}
               </button>
@@ -432,18 +447,26 @@ onUnmounted(() => {
           >
             {{ t('history.' + (guard || (utilization >= policy.warn_percent ? 'near' : 'issue'))) }}
           </div>
-          <div v-if="key.owner && !key.recording" class="rounded-xl bg-primary-50 p-4 dark:bg-primary-900/20">
+          <div v-if="key.owner && key.admin_locked" class="rounded-xl bg-gray-100 p-4 text-sm dark:bg-dark-700" data-testid="admin-closed">
+            <strong>{{ t('history.ctlLocked') }} {{ key.changed_at && formatSecond(key.changed_at) }}</strong>
+            <p class="mt-1">{{ t('history.ctlLockedHint') }}</p>
+          </div>
+          <div v-else-if="key.owner && !key.recording" class="rounded-xl bg-primary-50 p-4 dark:bg-primary-900/20">
             <h3 class="font-semibold">{{ t(key.consented_at ? 'history.restart' : 'history.pendingConsent') }}</h3>
             <p class="mt-1 text-xs leading-relaxed">
               {{ t('history.notice', { n: key.retention_days }) }}
               {{ key.viewer_id ? t('history.shared', { id: key.viewer_id }) : t('history.exclusive') }}
               {{ t('history.consent') }}
             </p>
-            <button class="btn btn-primary mt-3" :disabled="saving || !!guard" @click="save('start')">
+            <button class="btn btn-primary mt-3" :disabled="saving || !!guard || key.inactive" @click="save('start')">
               {{ t('history.acceptStart') }}
             </button>
           </div>
-          <p v-else-if="key.owner && key.admin_started" class="muted">{{ t('history.startedByAdmin') }}</p>
+          <p v-else-if="key.owner && key.admin_started" class="rounded-lg bg-primary-50 p-3 text-sm dark:bg-primary-900/20">{{ key.changed_at ? t('history.ctlOnNotice', { time: formatSecond(key.changed_at), name: key.name }) : t('history.startedByAdmin') }}</p>
+          <button v-if="otherChanges?.changed_at" type="button" class="block w-full break-all text-left text-xs text-primary-700 dark:text-primary-300" @click="showEvents = true">
+            {{ t('history.ctlElse', { time: formatSecond(otherChanges.changed_at), action: t(otherChanges.admin_locked ? 'history.ctlClose' : 'history.ctlStart'), name: otherChanges.name }) }} ›
+          </button>
+          <HistoryRecordEvents v-if="showEvents && (key.owner || otherChanges)" @close="showEvents = false" />
           <form class="space-y-3" @submit.prevent="query()">
             <div class="grid grid-cols-2 items-end gap-3 lg:grid-cols-[1fr_1fr_1.1fr_1.5fr_auto]">
               <label
@@ -703,7 +726,8 @@ onUnmounted(() => {
           @close="dialog('')"
         >
           <form id="history-confirm" @submit.prevent="save()" class="space-y-4 leading-relaxed">
-            <strong class="break-words">{{ modal === 'settings' ? key.name : selected?.title }}</strong>
+            <p v-if="modal === 'ctlPauseAll'">{{ t('history.ctlPauseHint', { n: recordingKeys.length }) }}</p>
+            <strong v-else class="break-words">{{ modal === 'settings' ? key.name : selected?.title }}</strong>
             <input
               v-if="modal === 'rename'"
               v-model="name"
@@ -714,7 +738,7 @@ onUnmounted(() => {
               autocomplete="off"
             />
             <template v-else>
-              <p>
+              <p v-if="modal === 'settings'">
                 {{ t('history.notice', { n: key.retention_days }) }}
                 {{ key.viewer_id ? t('history.shared', { id: key.viewer_id }) : t('history.exclusive') }}
               </p>
@@ -738,7 +762,7 @@ onUnmounted(() => {
               class="btn btn-primary"
               :disabled="saving || (modal === 'rename' && !name.trim())"
             >
-              {{ t(modal === 'settings' ? 'history.stop' : 'history.save') }}
+              {{ t(modal === 'ctlPauseAll' ? 'history.ctlPauseAll' : modal === 'settings' ? 'history.stop' : 'history.save') }}
             </button>
           </template>
         </BaseDialog>

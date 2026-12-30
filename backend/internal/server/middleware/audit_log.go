@@ -179,6 +179,10 @@ var auditActionOverrides = map[string]string{
 var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/history/summary/preview":                       {},
 	"POST /api/v1/history/summary/generate":                      {},
+	"POST /api/v1/admin/history-controls/preview":                {},
+	"POST /api/v1/admin/history-controls/apply":                  {},
+	"POST /api/v1/history/pause-owned":                           {},
+	"PUT /api/v1/history/recording":                              {},
 	"POST /api/v1/admin/history/:id/bulk-preview":                {},
 	"POST /api/v1/admin/history/:id/bulk-delete":                 {},
 	"DELETE /api/v1/admin/history/:id/keys/:key/threads/:thread": {},

@@ -57,7 +57,7 @@ func TestHistoryAdministrationRequiresAdminJWT(t *testing.T) {
 	for _, tc := range []struct{ role, method string }{
 		{"user", "jwt"}, {"admin", "admin_api_key"}, {"admin", "mcp_oauth"}, {"admin", ""}, {"", "jwt"},
 	} {
-		for _, action := range []gin.HandlerFunc{h.AdminBulkPreview, h.AdminBulkDelete, h.AdminDelete, h.AdminThreads, h.AdminSave, h.AdminSettings} {
+		for _, action := range []gin.HandlerFunc{h.AdminRecordPreview, h.AdminRecordApply, h.AdminRecordEvents, h.AdminBulkPreview, h.AdminBulkDelete, h.AdminDelete, h.AdminThreads, h.AdminSave, h.AdminSettings} {
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
@@ -78,6 +78,13 @@ func TestHistoryDeletionRequiresExplicitAdminConfirmation(t *testing.T) {
 		fn           gin.HandlerFunc
 	}{
 		{http.MethodPost, `{"scope":"keys","key_ids":[11],"token":"review"}`, h.AdminBulkDelete},
+		{http.MethodPost, `{"scope":"platform","action":"start","confirm":true}`, h.AdminRecordApply},
+		{http.MethodPost, `{"scope":"keys","key_ids":[],"user_id":1,"action":"close"}`, h.AdminRecordPreview},
+		{http.MethodPost, `{"scope":"platform","action":"start","user_id":1}`, h.AdminRecordPreview},
+		{http.MethodPost, `{"scope":"single","key_ids":[11],"user_id":1,"generation":1,"action":"start"}`, h.AdminRecordApply},
+		{http.MethodPost, `{"scope":"account","user_id":1,"action":"start","allowed":true}`, h.AdminRecordPreview},
+		{http.MethodPost, `{"keys":[{"id":11,"generation":2}]}`, h.PauseOwned},
+		{http.MethodPut, `{"user_id":1,"keys":[{"id":11,"authorized_resume":true}]}`, h.AdminSave},
 		{http.MethodPost, `{"scope":"keys","key_ids":[11],"confirm":true}`, h.AdminBulkDelete},
 		{http.MethodPost, `{"scope":"account","confirm":true,"token":"review"}`, h.AdminBulkDelete},
 		{http.MethodPost, `{"scope":"account","confirm":true,"token":"review","confirm_user_id":2}`, h.AdminBulkDelete},

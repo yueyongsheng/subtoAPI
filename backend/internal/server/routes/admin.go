@@ -43,6 +43,9 @@ func RegisterAdminRoutes(
 		registerUserManagementRoutes(admin, h)
 		if h.History != nil {
 			admin.GET("/history/:id", h.History.AdminSettings)
+			admin.POST("/history-controls/preview", panelRateLimiter.Heavy(), h.History.AdminRecordPreview)
+			admin.POST("/history-controls/apply", panelRateLimiter.Heavy(), h.History.AdminRecordApply)
+			admin.GET("/history-controls/events", h.History.AdminRecordEvents)
 			admin.PUT("/history/:id", h.History.AdminSave)
 			admin.POST("/history/:id/bulk-preview", panelRateLimiter.Heavy(), h.History.AdminBulkPreview)
 			admin.POST("/history/:id/bulk-delete", panelRateLimiter.Heavy(), h.History.AdminBulkDelete)

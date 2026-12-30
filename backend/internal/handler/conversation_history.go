@@ -113,13 +113,14 @@ func (h *HistoryHandler) AdminSave(c *gin.Context) {
 		if err != nil || id <= 0 || c.ShouldBindJSON(&p) != nil || p.User != id {
 			return nil, conversation.ErrInvalid
 		}
-		if err = h.history.Configure(ctx, actor, p); err != nil {
-			return nil, err
-		}
+		// Old grant forms must not bypass current switch checks or their audit.
 		for _, k := range p.Keys {
 			if k.AuthorizedStart || k.AuthorizedResume {
-				middleware.AuditHistoryGrant(c, k.ID, k.Viewer, k.Days, k.AuthorizedResume)
+				return nil, conversation.ErrInvalid
 			}
+		}
+		if err = h.history.Configure(ctx, actor, p); err != nil {
+			return nil, err
 		}
 		return h.history.Policy(ctx, id, true)
 	})

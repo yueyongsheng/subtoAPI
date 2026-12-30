@@ -8,7 +8,11 @@ import (
 )
 
 type Key struct {
-	Diagnostic *Diagnostic `json:"diagnostic,omitempty"`
+	AdminLocked bool        `json:"admin_locked,omitempty"`
+	Inactive    bool        `json:"inactive,omitempty"`
+	ChangedBy   string      `json:"changed_by,omitempty"`
+	ChangedAt   *time.Time  `json:"changed_at,omitempty"`
+	Diagnostic  *Diagnostic `json:"diagnostic,omitempty"`
 	// Only an explicit, per-key attestation on the authenticated admin route can start a new grant.
 	AuthorizedStart  bool       `json:"authorized_start,omitempty"`
 	AuthorizedResume bool       `json:"authorized_resume,omitempty"`
@@ -62,10 +66,16 @@ func (s *Service) Policy(ctx context.Context, user int64, admin bool) (Policy, e
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT p.id,p.name,COALESCE(k.allowed,false),COALESCE(k.recording,false),COALESCE(k.viewer_id,0),COALESCE(k.quota_mib,512),COALESCE(k.retention_days,7),p.user_id=$1,k.consent_at,COALESCE(k.generation,0),
  CASE WHEN p.user_id=$1 THEN COALESCE(k.used_bytes,0) ELSE (SELECT COALESCE(sum(t.size_bytes),0) FROM conversation_turns t WHERE t.api_key_id=p.id AND t.scope=k.scope) END,COALESCE(k.scope,0),
- COALESCE(k.consent_version=$3,false),p.deleted_at IS NOT NULL
+ COALESCE(k.consent_version IN ($3,$4),false),p.deleted_at IS NOT NULL,COALESCE(k.admin_locked,false),
+ (p.status<>'active' OR NOT EXISTS (SELECT 1 FROM users u WHERE u.id=p.user_id AND u.status='active' AND u.deleted_at IS NULL)
+ OR (k.viewer_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users v WHERE v.id=k.viewer_id AND v.status='active' AND v.deleted_at IS NULL))),
+ COALESCE(e.actor_kind,''),e.created_at
  FROM api_keys p LEFT JOIN conversation_keys k ON k.api_key_id=p.id AND k.user_id=p.user_id LEFT JOIN conversation_accounts a ON a.user_id=p.user_id
+ LEFT JOIN LATERAL (SELECT actor_kind,created_at FROM conversation_record_events WHERE api_key_id=k.api_key_id AND user_id=p.user_id
+ AND (p.user_id=$1 OR $2) AND ((k.recording AND action='start') OR (NOT k.recording AND action IN ('close','pause')))
+ AND generation=(SELECT max(generation) FROM conversation_record_events WHERE api_key_id=k.api_key_id)) e ON true
  WHERE ($2 AND p.user_id=$1 AND (p.deleted_at IS NULL OR k.used_bytes>0))
- OR (NOT $2 AND p.deleted_at IS NULL AND a.enabled AND k.allowed AND (p.user_id=$1 OR k.viewer_id=$1)) ORDER BY p.id`, user, admin, adminNoticeVersion)
+ OR (NOT $2 AND p.deleted_at IS NULL AND a.enabled AND k.allowed AND (p.user_id=$1 OR k.viewer_id=$1)) ORDER BY p.id`, user, admin, adminNoticeVersion, managedNoticeVersion)
 	if err != nil {
 		return p, err
 	}
@@ -73,7 +83,7 @@ func (s *Service) Policy(ctx context.Context, user int64, admin bool) (Policy, e
 	for rows.Next() {
 		var k Key
 		var scope int64
-		if err = rows.Scan(&k.ID, &k.Name, &k.Allowed, &k.Recording, &k.Viewer, &k.Quota, &k.Days, &k.Owner, &k.Consent, &k.Generation, &k.Used, &scope, &k.AdminStarted, &k.Retired); err != nil {
+		if err = rows.Scan(&k.ID, &k.Name, &k.Allowed, &k.Recording, &k.Viewer, &k.Quota, &k.Days, &k.Owner, &k.Consent, &k.Generation, &k.Used, &scope, &k.AdminStarted, &k.Retired, &k.AdminLocked, &k.Inactive, &k.ChangedBy, &k.ChangedAt); err != nil {
 			return p, err
 		}
 		if k.Retired {
@@ -226,7 +236,7 @@ func (s *Service) Configure(ctx context.Context, actor int64, p Policy) error {
  scope=c.scope+CASE WHEN c.viewer_id IS DISTINCT FROM excluded.viewer_id OR c.allowed<>excluded.allowed THEN 1 ELSE 0 END,
  generation=c.generation+CASE WHEN excluded.recording OR c.allowed<>excluded.allowed OR c.quota_mib<>excluded.quota_mib
    OR c.retention_days<>excluded.retention_days OR c.viewer_id IS DISTINCT FROM excluded.viewer_id THEN 1 ELSE 0 END
- WHERE c.user_id=excluded.user_id AND (NOT $7 OR (c.consent_at IS NULL AND NOT c.recording AND c.generation=$9))
+ WHERE c.user_id=excluded.user_id AND (NOT $7 OR (c.consent_at IS NULL AND NOT c.recording AND NOT c.admin_locked AND c.generation=$9))
  RETURNING api_key_id`, k.ID, p.User, k.Allowed, k.Quota, k.Days, k.Viewer, k.AuthorizedStart, adminNoticeVersion, k.Generation).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInvalid
@@ -248,7 +258,7 @@ func resumeRecording(ctx context.Context, tx *sql.Tx, owner int64, k Key) error 
 	err := tx.QueryRowContext(ctx, `UPDATE conversation_keys c
  SET recording=true, generation=c.generation+1, consent_at=clock_timestamp(), consent_version=$7, quota_mib=$6
  FROM api_keys p JOIN users u ON u.id=p.user_id
- WHERE c.api_key_id=$1 AND c.user_id=$2 AND c.generation=$3 AND c.allowed AND NOT c.recording AND c.consent_at IS NOT NULL
+ WHERE c.api_key_id=$1 AND c.user_id=$2 AND c.generation=$3 AND c.allowed AND NOT c.recording AND NOT c.admin_locked AND c.consent_at IS NOT NULL
  AND c.retention_days=$4 AND COALESCE(c.viewer_id,0)=$5
  AND (c.viewer_id IS NULL OR EXISTS (SELECT 1 FROM users WHERE id=c.viewer_id AND deleted_at IS NULL AND status='active'))
  AND p.id=c.api_key_id AND p.user_id=c.user_id AND p.deleted_at IS NULL AND p.status='active'
@@ -273,10 +283,16 @@ func (s *Service) Recording(ctx context.Context, user, key, generation int64, st
 		}
 	}
 	var id int64
-	err := s.db.QueryRowContext(ctx, `UPDATE conversation_keys k SET recording=$4,generation=generation+1,
+	err := s.db.QueryRowContext(ctx, `WITH changed AS (UPDATE conversation_keys k SET recording=$4,generation=generation+1,
  consent_at=CASE WHEN $4 THEN clock_timestamp() ELSE consent_at END,consent_version=CASE WHEN $4 THEN $5 ELSE consent_version END
- FROM conversation_accounts a,api_keys p WHERE k.api_key_id=$1 AND k.user_id=$2 AND k.generation=$3 AND k.allowed AND a.user_id=k.user_id AND a.enabled
- AND p.id=k.api_key_id AND p.user_id=k.user_id AND p.deleted_at IS NULL AND (NOT $4 OR p.status='active') RETURNING k.api_key_id`, key, user, generation, start, noticeVersion).Scan(&id)
+ FROM conversation_accounts a,api_keys p WHERE k.api_key_id=$1 AND k.user_id=$2 AND k.generation=$3 AND k.allowed AND NOT k.admin_locked AND a.user_id=k.user_id AND a.enabled
+ AND p.id=k.api_key_id AND p.user_id=k.user_id AND p.deleted_at IS NULL AND (NOT $4 OR (p.status='active' AND k.used_bytes<k.quota_mib::bigint*1048576
+ AND (SELECT COALESCE(sum(used_bytes),0) FROM conversation_keys WHERE user_id=$2)<a.quota_mib::bigint*1048576
+ AND EXISTS (SELECT FROM users WHERE id=k.user_id AND status='active' AND deleted_at IS NULL)
+ AND (k.viewer_id IS NULL OR EXISTS (SELECT FROM users WHERE id=k.viewer_id AND status='active' AND deleted_at IS NULL))))
+ RETURNING k.api_key_id,k.user_id,k.generation)
+ INSERT INTO conversation_record_events(api_key_id,user_id,generation,actor_id,actor_kind,action,source)
+ SELECT api_key_id,user_id,generation,$2,'owner',CASE WHEN $4 THEN 'start' ELSE 'pause' END,'single' FROM changed RETURNING api_key_id`, key, user, generation, start, noticeVersion).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
 	}

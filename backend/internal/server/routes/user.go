@@ -30,6 +30,8 @@ func RegisterUserRoutes(
 			archive := authenticated.Group("/history")
 			archive.GET("/settings", h.History.Settings)
 			archive.PUT("/recording", h.History.Toggle)
+			archive.POST("/pause-owned", h.History.PauseOwned)
+			archive.GET("/record-events", h.History.OwnerRecordEvents)
 			archive.POST("/search", panelRateLimiter.Heavy(), h.History.Search)
 			archive.PUT("/:key/:thread", h.History.Rename)
 			archive.POST("/summary/preview", panelRateLimiter.Heavy(), h.History.SummaryPreview)
