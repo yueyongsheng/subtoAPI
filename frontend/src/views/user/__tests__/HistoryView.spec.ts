@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   models: vi.fn(),
   toggle: vi.fn(),
   pauseOwned: vi.fn(),
+  recordEvents: vi.fn(),
   rename: vi.fn()
 }))
 vi.mock('@/api/history', () => ({ historyApi: api }))
@@ -103,16 +104,26 @@ describe('Conversation history', () => {
     expect(view.text()).not.toContain(history.acceptStart)
     expect(view.text()).toContain('question 11')
   })
-  it('only pauses owned keys from the visible snapshot', async () => {
+  it('hides both toolbar shortcuts and preserves the per-key pause and the other-key notice', async () => {
     const live = { ...keys[0], recording: true }
-    api.settings.mockResolvedValue({ ...policy, keys: [live, { ...keys[1], recording: true, owner: false }] })
-    api.pauseOwned.mockResolvedValue(policy)
+    api.settings.mockResolvedValue({ ...policy, keys: [live, {
+      ...keys[1], recording: true, changed_by: 'admin', changed_at: '2026-12-30T02:00:00Z'
+    }] })
+    api.recordEvents.mockResolvedValue([])
+    api.toggle.mockResolvedValue(policy)
     view = render()
     await flushPromises()
-    await view.get('[data-testid="pause-owned"]').trigger('click')
+    expect(view.find('[data-testid="pause-owned"]').exists()).toBe(false)
+    expect(view.findAll('button').map(b => b.text())).not.toContain(history.ctlLog)
+    expect(view.text()).not.toContain(history.ctlPauseAll)
+    await view.findAll('button').find(b => b.text().includes('查看记录'))!.trigger('click')
+    await flushPromises()
+    expect(api.recordEvents).toHaveBeenCalledWith(undefined)
+    await click(history.settings)
     await view.get('#history-confirm').trigger('submit')
     await flushPromises()
-    expect(api.pauseOwned).toHaveBeenCalledWith([live])
+    expect(api.toggle).toHaveBeenCalledWith(live, false)
+    expect(api.pauseOwned).not.toHaveBeenCalled()
   })
   it('loads models on demand, searches locally and applies the choice only on submit', async () => {
     view = render()

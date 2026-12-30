@@ -61,6 +61,8 @@ export default {
   ctlPauseHint: 'Pause {n} recording keys you own. Read-only shares are unaffected.',
   ctlOnNotice: 'An admin enabled recording for {name} at {time}. You can pause anytime.',
   ctlModalHint: 'Only text questions and final replies are stored. Owners can pause and admins can restart.',
+  ctlAccountLabel: 'Current account',
+  ctlAccountSearch: 'Search by account ID or email',
   ctlCurrent: 'Account #{id}',
   ctlLimit: 'Select up to 1,000 keys or use the account action.',
   ctlElse: 'Other key update · {time} · Admin · {name} · {action} · View changes',

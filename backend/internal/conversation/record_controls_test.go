@@ -1,10 +1,39 @@
 package conversation
 
 import (
+	"encoding/json"
 	"github.com/stretchr/testify/require"
 	"testing"
 	"time"
 )
+
+func TestRecordingControlsAccountIdentity(t *testing.T) {
+	s, _ := isolated(t)
+	ctx := t.Context()
+	_, err := s.db.Exec(`UPDATE users SET email='team' || id || '@example.com'`)
+	require.NoError(t, err)
+	for _, user := range []int64{1, 3} {
+		policy, err := s.Policy(ctx, user, false)
+		require.NoError(t, err)
+		body, err := json.Marshal(policy)
+		require.NoError(t, err)
+		require.NotContains(t, string(body), "email")
+		require.NotContains(t, string(body), "@example.com")
+	}
+	current, err := s.Policy(ctx, 1, true)
+	require.NoError(t, err)
+	require.Equal(t, "team1@example.com", current.Email)
+	req := RecordTarget{Scope: "platform", Action: "start"}
+	denied, err := s.RecordControls(ctx, 1, req, false, "")
+	require.ErrorIs(t, err, ErrDenied)
+	require.Empty(t, denied.Accounts)
+	result, err := s.RecordControls(ctx, testAdmin, req, false, "")
+	require.NoError(t, err)
+	require.Len(t, result.Accounts, 1)
+	require.Equal(t, int64(1), result.Accounts[0].User)
+	require.Equal(t, "team1@example.com", result.Accounts[0].Email)
+	require.Equal(t, 2, result.Accounts[0].Total)
+}
 
 func TestRecordingControls(t *testing.T) {
 	s, _ := isolated(t)

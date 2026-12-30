@@ -21,12 +21,13 @@ type RecordTarget struct {
 	Generation int64   `json:"generation,omitempty"`
 }
 type RecordAccount struct {
-	User      int64 `json:"user_id"`
-	Total     int   `json:"total"`
-	Recording int   `json:"recording"`
-	Paused    int   `json:"paused"`
-	Startable int   `json:"startable"`
-	Closable  int   `json:"closable"`
+	Email     string `json:"email,omitempty"`
+	User      int64  `json:"user_id"`
+	Total     int    `json:"total"`
+	Recording int    `json:"recording"`
+	Paused    int    `json:"paused"`
+	Startable int    `json:"startable"`
+	Closable  int    `json:"closable"`
 }
 type RecordReview struct {
 	Accounts []RecordAccount `json:"accounts,omitempty"`
@@ -66,7 +67,8 @@ const recordRows = `SELECT k.user_id,k.api_key_id,a.revision,k.generation,k.scop
  k.recording,k.admin_locked,COALESCE(last_event.action='pause',false),
  (p.status='active' AND u.status='active' AND (k.viewer_id IS NULL OR EXISTS
  (SELECT FROM users v WHERE v.id=k.viewer_id AND v.status='active' AND v.deleted_at IS NULL))),
- (k.used_bytes>=k.quota_mib::bigint*1048576 OR usage.total>=a.quota_mib::bigint*1048576)
+ (k.used_bytes>=k.quota_mib::bigint*1048576 OR usage.total>=a.quota_mib::bigint*1048576),
+ CASE WHEN $1::bigint=0 THEN COALESCE(u.email,'') ELSE '' END
  FROM conversation_accounts a JOIN conversation_keys k ON k.user_id=a.user_id
  JOIN users u ON u.id=a.user_id JOIN api_keys p ON p.id=k.api_key_id AND p.user_id=k.user_id
  JOIN (SELECT user_id,sum(used_bytes) total FROM conversation_keys WHERE ($1::bigint=0 OR user_id=$1) GROUP BY user_id) usage ON usage.user_id=k.user_id
@@ -113,7 +115,8 @@ func reviewRecords(ctx context.Context, tx *sql.Tx, t RecordTarget, lock bool) (
 	var affected int64
 	for rows.Next() {
 		var r recordRow
-		if err = rows.Scan(&r.user, &r.key, &r.revision, &r.generation, &r.scope, &r.days, &r.viewer, &r.recording, &r.locked, &r.paused, &r.active, &r.full); err != nil {
+		var email string
+		if err = rows.Scan(&r.user, &r.key, &r.revision, &r.generation, &r.scope, &r.days, &r.viewer, &r.recording, &r.locked, &r.paused, &r.active, &r.full, &email); err != nil {
 			return review, nil, err
 		}
 		if t.Scope == "single" && r.generation != t.Generation {
@@ -121,7 +124,7 @@ func reviewRecords(ctx context.Context, tx *sql.Tx, t RecordTarget, lock bool) (
 		}
 		versions = append(versions, r)
 		if account == nil || account.User != r.user {
-			review.Accounts = append(review.Accounts, RecordAccount{User: r.user})
+			review.Accounts = append(review.Accounts, RecordAccount{User: r.user, Email: email})
 			account = &review.Accounts[len(review.Accounts)-1]
 		}
 		account.Total++

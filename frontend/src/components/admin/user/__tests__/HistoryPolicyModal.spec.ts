@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import HistoryPolicyModal from '../HistoryPolicyModal.vue'
 import history from '@/i18n/locales/zh/history'
+import common from '@/i18n/locales/zh/common'
 
 const { policy, configure, adminThreads, adminDelete, bulkPreview, bulkDelete, recordApply, recordPreview } = vi.hoisted(
   () => ({
@@ -35,6 +36,7 @@ describe('History policy disk status', () => {
     'shows %s with guard %s even for a disabled account',
     async (disk, guard, shown, message) => {
       policy.mockResolvedValueOnce({
+        user_id: 1,
         enabled: false,
         keys: [],
         quota_mib: 2048,
@@ -46,7 +48,7 @@ describe('History policy disk status', () => {
       const view = mount(HistoryPolicyModal, {
         props: { userId: 1 },
         global: {
-          plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { history } } })],
+          plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { history, ...common } } })],
           stubs: { BaseDialog: { template: '<section><slot/></section>' } }
         }
       })
@@ -67,6 +69,7 @@ describe('History policy disk status', () => {
 function mountPolicy(key = {}) {
   policy.mockResolvedValueOnce({
     user_id: 1,
+    email: 'team1@example.com',
     enabled: true,
     keys: [
       {
@@ -90,7 +93,7 @@ function mountPolicy(key = {}) {
   return mount(HistoryPolicyModal, {
     props: { userId: 1 },
     global: {
-      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { history } } })],
+      plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh: { history, ...common } } })],
       stubs: {
         BaseDialog: {
           props: ['show'],
@@ -122,7 +125,7 @@ describe('Admin history controls', () => {
     await v.get('fieldset select').setValue('15')
     expect(v.get('[data-testid="ctlKeys"]').attributes('disabled')).toBeDefined()
     configure.mockResolvedValueOnce({})
-    policy.mockResolvedValueOnce({ enabled: true, keys: [], guard: '' })
+    policy.mockResolvedValueOnce({ user_id: 1, enabled: true, keys: [], guard: '' })
     await v.get('#history-policy').trigger('submit')
     await flushPromises()
     expect(configure.mock.calls.at(-1)?.[0].keys[0]).not.toHaveProperty('authorized_resume')
@@ -146,6 +149,74 @@ describe('Admin history controls', () => {
     expect(v.find('[data-testid="record-confirm"]').exists()).toBe(false)
     expect(v.text()).toContain(history.ctlReload)
     v.unmount()
+  })
+  it('filters managed accounts locally and discards the old selection before changing policy', async () => {
+    const v = mountPolicy({ recording: true })
+    try {
+      await flushPromises()
+      const trigger = v.get('#history-account')
+      expect(trigger.text()).toContain('team1@example.com')
+      await v.get('[data-testid="choose-11"]').setValue(true)
+      const previews = recordPreview.mock.calls.length
+      recordPreview.mockResolvedValueOnce({ accounts: [
+        { user_id: 1, email: 'team1@example.com' },
+        { user_id: 53, email: 'team53@example.com' }
+      ] })
+      await trigger.trigger('click')
+      await flushPromises()
+      const search = new DOMWrapper(document.querySelector<HTMLInputElement>('.select-search-input')!)
+      expect(document.querySelector('[role=option][aria-selected=true]')?.textContent).toContain('team1@example.com')
+      await search.setValue('missing')
+      expect(document.querySelectorAll('[role=option]')).toHaveLength(0)
+      await search.setValue('TEAM53@')
+      expect(document.querySelectorAll('[role=option]')).toHaveLength(1)
+      await search.setValue('#53')
+      const option = document.querySelector('[role=option]')!
+      expect(option.textContent).toContain('team53@example.com')
+      expect(recordPreview.mock.calls.length).toBe(previews + 1)
+      policy.mockResolvedValueOnce({ user_id: 53, email: 'team53@example.com', enabled: true, keys: [
+        { id: 69, name: 'Team key', recording: true, allowed: true, generation: 8, used_bytes: 0 }
+      ] })
+      await new DOMWrapper(option).trigger('click')
+      await flushPromises()
+      expect(policy).toHaveBeenLastCalledWith(53)
+      expect(v.find('[data-testid="choose-11"]').exists()).toBe(false)
+      expect(v.get('#history-account').text()).toContain('team53@example.com')
+      expect(v.text()).toContain('已选 0 把')
+      expect(v.get('[data-testid="record-selected-close"]').attributes('disabled')).toBeDefined()
+      await v.get('[data-testid="choose-69"]').setValue(true)
+      recordPreview.mockResolvedValueOnce({ changed: 1, token: 'demo', skipped: {} })
+      await v.get('[data-testid="record-selected-close"]').trigger('click')
+      await flushPromises()
+      expect(recordPreview).toHaveBeenLastCalledWith({ scope: 'keys', user_id: 53, action: 'close', key_ids: [69] })
+      expect(v.get('[data-testid="record-review"]').text()).toContain('team53@example.com')
+      expect(v.find('#history-account').exists()).toBe(false)
+    } finally { v.unmount() }
+  })
+  it('returns to the platform list and rejects an account mismatch without stale controls', async () => {
+    const v = mountPolicy()
+    try {
+      await flushPromises()
+      const list = { accounts: [{ user_id: 53, email: 'team53@example.com', total: 1 }] }
+      recordPreview.mockResolvedValueOnce(list).mockResolvedValueOnce(list)
+      await v.get('[data-testid="ctlPlatform"]').trigger('click')
+      await flushPromises()
+      expect(v.text()).toContain('team53@example.com')
+      policy.mockResolvedValueOnce({ user_id: 53, email: 'team53@example.com', enabled: true, keys: [] })
+      const manage = () => v.findAll('button').find(b => b.text().includes(history.ctlManage))!.trigger('click')
+      await manage()
+      await flushPromises()
+      expect(v.get('#history-account').text()).toContain('#53')
+      await v.get('[data-testid="history-back"]').trigger('click')
+      await flushPromises()
+      expect(v.find('#history-account').exists()).toBe(false)
+      expect(v.emitted('close')).toBeUndefined()
+      policy.mockResolvedValueOnce({ user_id: 1, keys: [] })
+      await manage()
+      await flushPromises()
+      expect(v.get('[role=alert]').text()).toContain(history.error)
+      expect(v.find('[data-testid="record-controls"]').exists()).toBe(false)
+    } finally { v.unmount() }
   })
   it('isolates platform actions and refuses inactive keys', async () => {
     const v = mountPolicy({ inactive: true })

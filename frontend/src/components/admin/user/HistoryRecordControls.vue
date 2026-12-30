@@ -3,6 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { historyApi, type HistoryKey, type HistoryPolicy, type RecordTarget, type RecordReview, type RecordAccount } from '@/api/history'
 import { useAppStore } from '@/stores/app'
+import Select from '@/components/common/Select.vue'
+import Icon from '@/components/icons/Icon.vue'
+import HistoryAccountLabel from './HistoryAccountLabel.vue'
 import HistoryDiagnostic from '@/components/common/HistoryDiagnostic.vue'
 
 const props = defineProps<{ policy: HistoryPolicy; platform: boolean; busy: boolean }>()
@@ -11,6 +14,13 @@ const { t } = useI18n()
 const app = useAppStore()
 const chosen = ref<number[]>([])
 const accounts = ref<RecordAccount[]>([])
+const loadingAccounts = ref(false)
+const accountError = ref(false)
+const accountOptions = computed(() => accounts.value.map(a => ({
+  value: a.user_id,
+  label: `#${a.user_id} ${a.email ?? ''}`.trim(),
+  email: a.email
+})))
 const review = ref<{ target: RecordTarget; data: RecordReview }>()
 const error = ref('')
 const managed = computed(() => props.policy.keys.filter(k => props.policy.enabled && k.allowed && !k.retired))
@@ -36,11 +46,24 @@ function cancel() {
   review.value = undefined
   emit('review', false)
 }
+// Load the managed scope on demand. Searching is local and never applies a change.
 async function overview() {
-  emit('busy', true)
+  if (loadingAccounts.value || accounts.value.length) return
+  loadingAccounts.value = true
+  accountError.value = false
+  if (props.platform) emit('busy', true)
   try {
     accounts.value = (await historyApi.recordPreview({ scope: 'platform', action: 'start' })).accounts ?? []
-  } catch { error.value = t('history.error') } finally { emit('busy', false) }
+  } catch {
+    accountError.value = true
+  } finally {
+    loadingAccounts.value = false
+    if (props.platform) emit('busy', false)
+  }
+}
+function chooseAccount(value: unknown) {
+  if (props.busy || value === props.policy.user_id || typeof value !== 'number') return
+  if (accounts.value.some(a => a.user_id === value)) emit('account', value)
 }
 onMounted(() => { if (props.platform) void overview() })
 async function preview(action: RecordTarget['action'], selected = false) {
@@ -82,9 +105,13 @@ async function apply(target: RecordTarget, token?: string) {
 </script>
 <template>
   <section class="space-y-4 text-sm" data-testid="record-controls">
+    <div v-if="accountError" class="text-red-600" role="alert">
+      {{ t('history.error') }} <button type="button" :disabled="busy" class="underline" @click="overview">{{ t('history.retry') }}</button>
+    </div>
     <div v-if="error" class="text-red-600" role="alert">{{ error }} <button type="button" class="underline" @click="emit('reload')">{{ t('history.retry') }}</button></div>
     <div v-if="review" class="space-y-4 rounded-xl border border-primary-200 p-4 dark:border-dark-600" data-testid="record-review">
       <h3 class="font-semibold">{{ t(`history.ctlScope_${review.target.scope}`) }} · {{ t(review.target.action === 'start' ? 'history.ctlStart' : 'history.ctlClose') }}</h3>
+      <HistoryAccountLabel v-if="!platform" :id="policy.user_id" :email="policy.email" />
       <p>{{ t('history.ctlEffect', { a: review.data.affected, n: review.data.changed, p: review.data.paused }) }}</p>
       <p v-if="Object.keys(review.data.skipped).length" class="text-gray-500">{{ t('history.ctlKeep') }}<span v-for="(n, reason) in review.data.skipped" :key="reason"> · {{ t(`history.ctlSkip_${reason}`) }} {{ n }}</span></p>
       <details v-if="review.data.key_ids?.length"><summary class="cursor-pointer text-primary-600">{{ t('history.ctlCheck') }}</summary><p class="max-h-32 overflow-y-auto break-words py-2">{{ review.data.key_ids.map(id => '#' + id).join(' · ') }}</p></details>
@@ -97,7 +124,31 @@ async function apply(target: RecordTarget, token?: string) {
     <template v-else>
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="min-w-0 grow basis-56">
-          <h3 class="text-base font-semibold">{{ platform ? t('history.ctlPlatform') : t('history.ctlCurrent', { id: policy.user_id }) }}</h3>
+          <h3 v-if="platform" class="text-base font-semibold">{{ t('history.ctlPlatform') }}</h3>
+          <div v-else class="flex min-w-0 items-center gap-2 sm:gap-3">
+            <label for="history-account" class="hidden shrink-0 font-semibold sm:block">{{ t('history.ctlAccountLabel') }}</label>
+            <Select
+              id="history-account"
+              class="min-w-0 flex-1 sm:max-w-xs"
+              :aria-label="t('history.ctlCurrent', { id: policy.user_id }) + ' ' + (policy.email ?? '')"
+              :model-value="policy.user_id"
+              :options="accountOptions"
+              :disabled="busy"
+              :loading="loadingAccounts"
+              :searchable="true"
+              :search-placeholder="t('history.ctlAccountSearch')"
+              @open="overview"
+              @update:model-value="chooseAccount"
+            >
+              <template #selected>
+                <HistoryAccountLabel :id="policy.user_id" :email="policy.email" />
+              </template>
+              <template #option="{ option, selected }">
+                <HistoryAccountLabel :id="Number(option.value)" :email="String(option.email ?? '')" />
+                <Icon v-if="selected" name="check" size="sm" class="ml-auto shrink-0 text-primary-600" />
+              </template>
+            </Select>
+          </div>
           <p class="mt-1 text-xs leading-5 text-gray-500 dark:text-gray-400">{{ platform ? t('history.ctlGlobalHint') : t('history.ctlStats', { total: managed.length, on: managed.filter(k => k.recording).length, paused: managed.filter(paused).length }) }}</p>
         </div>
         <div class="flex flex-wrap gap-2">
@@ -106,14 +157,14 @@ async function apply(target: RecordTarget, token?: string) {
         </div>
       </div>
       <div v-if="platform" class="divide-y divide-gray-200 rounded-xl border border-gray-200 dark:divide-dark-600 dark:border-dark-600">
-        <p v-if="!accounts.length" class="p-3">{{ t(busy ? 'history.loading' : 'history.ctlEnroll') }}</p>
-        <div v-for="a in accounts" :key="a.user_id" class="flex flex-wrap items-center justify-between gap-2 p-3">
-          <b>{{ t('history.ctlCurrent', { id: a.user_id }) }}</b>
-          <div class="order-3 flex w-full flex-wrap gap-3 text-xs text-gray-500 sm:order-none sm:w-auto">
+        <p v-if="!accountError && !accounts.length" class="p-3">{{ t(busy ? 'history.loading' : 'history.ctlEnroll') }}</p>
+        <div v-for="a in accounts" :key="a.user_id" class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 p-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_auto]">
+          <HistoryAccountLabel :id="a.user_id" :email="a.email" />
+          <div class="order-3 col-span-full flex flex-wrap gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-gray-400 md:order-none md:col-span-1">
             <span>{{ t('history.ctlManaged') }} {{ a.total }}</span><span class="text-emerald-600">{{ t('history.ctlEnabled') }} {{ a.recording }}</span>
             <span class="text-amber-600">{{ t('history.ctlPaused') }} {{ a.paused }}</span><span>{{ t('history.ctlCanStart') }} {{ a.startable }}</span>
           </div>
-          <button type="button" class="text-primary-600" :disabled="busy" @click="emit('account', a.user_id)">{{ t('history.ctlManage') }} ›</button>
+          <button type="button" class="whitespace-nowrap text-primary-600 dark:text-primary-400" :disabled="busy" @click="emit('account', a.user_id)">{{ t('history.ctlManage') }} ›</button>
         </div>
       </div>
       <div v-else-if="!managed.length" class="rounded-xl bg-gray-50 p-4 dark:bg-dark-700">

@@ -11,7 +11,7 @@
     <p v-if="busy && !policy">{{ t('history.loading') }}</p>
     <div v-if="policy" class="space-y-4 text-sm">
       <div v-if="!reviewing" class="flex flex-wrap items-center gap-2 border-b border-gray-200 pb-3 dark:border-dark-600">
-        <button v-for="tab in tabs" :key="tab" type="button" class="rounded-lg px-3 py-2 text-sm font-medium" :data-testid="tab" :class="mode === tab ? 'bg-primary-50 text-primary-700' : 'text-gray-600 dark:text-gray-300'" :disabled="busy || dirty" @click="mode = tab">{{ t('history.' + tab) }}</button>
+        <button v-for="tab in tabs" :key="tab" type="button" class="rounded-lg px-3 py-2 text-sm font-medium" :data-testid="tab" :class="mode === tab ? 'bg-primary-50 text-primary-700' : 'text-gray-600 dark:text-gray-300'" :disabled="busy || dirty" @click="switchTab(tab)">{{ t('history.' + tab) }}</button>
         <button type="button" class="ml-auto text-xs text-primary-600" :disabled="busy" @click="events = true">{{ t('history.ctlLog') }}</button>
       </div>
       <p v-if="dirty" class="text-xs text-amber-700">{{ t('history.ctlDraft') }}</p>
@@ -31,7 +31,7 @@
       </p>
       <HistoryRecordControls v-if="mode !== 'ctlSettings'" :key="mode + ':' + serial" :policy="policy" :platform="mode === 'ctlPlatform'" :busy="busy" @busy="busy = $event" @review="reviewing = $event" @account="changeAccount" @settings="mode = 'ctlSettings'" @reload="load" />
       <div v-if="mode !== 'ctlPlatform' && !reviewing" class="flex flex-wrap items-center justify-between gap-2">
-        <span class="text-xs text-gray-500">{{ t('history.ctlCurrent', { id: userId }) }} · {{ t('history.storage', { used: mib(policy.used_bytes), limit: policy.quota_mib }) }}</span>
+        <span class="text-xs text-gray-500">{{ t('history.ctlCurrent', { id: userId }) }}<span v-if="policy.email" class="break-all"> · {{ policy.email }}</span> · {{ t('history.storage', { used: mib(policy.used_bytes), limit: policy.quota_mib }) }}</span>
         <button v-if="policy.keys.some((k) => k.used_bytes > 0)" data-testid="history-bulk" type="button" class="btn btn-secondary text-red-600 dark:text-red-400" :disabled="busy" @click="bulk = true">{{ t('history.bulk') }}</button>
       </div>
       <form v-show="mode === 'ctlSettings'" id="history-policy" class="space-y-4" @submit.prevent="submit">
@@ -152,7 +152,7 @@
       </section>
     </div>
     <template #footer>
-      <button class="btn btn-secondary" :disabled="busy" @click="emit('close')">
+      <button class="btn btn-secondary" data-testid="history-back" :disabled="busy" @click="back">
         {{ t(mode === 'ctlSettings' ? 'history.cancel' : 'history.ctlBack') }}
       </button>
       <button
@@ -205,6 +205,20 @@ const events = ref(false)
 const reviewing = ref(false)
 const tabs = ['ctlKeys', 'ctlPlatform', 'ctlSettings'] as const
 const mode = ref<(typeof tabs)[number]>('ctlKeys')
+const fromPlatform = ref(false)
+function switchTab(tab: typeof mode.value) {
+  if (busy.value || dirty.value || reviewing.value) return
+  mode.value = tab
+  if (tab === 'ctlPlatform') fromPlatform.value = false
+}
+function back() {
+  if (busy.value) return
+  if (fromPlatform.value && mode.value === 'ctlKeys' && !reviewing.value) {
+    switchTab('ctlPlatform')
+  } else {
+    emit('close')
+  }
+}
 const serial = ref(0)
 const saved = ref('')
 function settings(p: HistoryPolicy) {
@@ -212,7 +226,8 @@ function settings(p: HistoryPolicy) {
 }
 const dirty = computed(() => !!policy.value && saved.value !== settings(policy.value))
 function changeAccount(id: number) {
-  if (dirty.value || busy.value) return
+  if (dirty.value || busy.value || reviewing.value || !Number.isSafeInteger(id) || id <= 0) return
+  if (mode.value === 'ctlPlatform') fromPlatform.value = true
   mode.value = 'ctlKeys'
   policy.value = undefined
   userId.value = id
@@ -275,7 +290,9 @@ async function load() {
   busy.value = true
   error.value = ''
   try {
-    policy.value = await historyApi.policy(userId.value)
+    const next = await historyApi.policy(userId.value)
+    if (next.user_id !== userId.value) throw new Error()
+    policy.value = next
     serial.value++
     saved.value = settings(policy.value)
     original = new Map(

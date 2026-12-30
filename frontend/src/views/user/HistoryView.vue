@@ -66,6 +66,8 @@ const loading = ref(false)
 const reading = ref(false)
 const saving = ref(false)
 const error = ref('')
+// Keep the per-key settings and the other-key notice available independently.
+const showRecordingShortcuts = false
 const showEvents = ref(false)
 const otherChanges = computed(() => policy.value?.keys.filter(k =>
   k.owner && k.id !== key.value?.id && k.changed_by === 'admin' && k.changed_at
@@ -433,8 +435,10 @@ onUnmounted(() => {
                 {{ t('history.settings') }}</button><span v-else-if="!key.owner" class="muted">{{
                 t('history.readonly')
               }}</span>
-              <button v-if="key.owner && recordingKeys.length > 0" class="text-sm text-primary-600" data-testid="pause-owned" :disabled="saving || loading" @click="dialog('ctlPauseAll')">{{ t('history.ctlPauseAll') }}</button>
-              <button v-if="key.owner" class="text-sm text-primary-600" :disabled="saving" @click="showEvents = true">{{ t('history.ctlLog') }}</button>
+              <template v-if="showRecordingShortcuts && key.owner">
+                <button v-if="recordingKeys.length > 0" class="text-sm text-primary-600" data-testid="pause-owned" :disabled="saving || loading" @click="dialog('ctlPauseAll')">{{ t('history.ctlPauseAll') }}</button>
+                <button class="text-sm text-primary-600" :disabled="saving" @click="showEvents = true">{{ t('history.ctlLog') }}</button>
+              </template>
               <button v-if="policy.summary_enabled && key.owner && filter" class="btn btn-primary w-full gap-1.5 sm:w-auto" :disabled="saving || loading || reading" @click="enterSummary">
                 <Icon name="sparkles" size="sm" />{{ t('history.aiSummary') }}
               </button>

@@ -27,6 +27,7 @@ export interface HistoryKey {
   issue?: string
 }
 export interface HistoryPolicy {
+  email?: string
   summary_enabled?: boolean
   user_id: number
   revision: number
@@ -114,6 +115,7 @@ export type RecordTarget = { action: 'start' | 'close' } & (
   | { scope: 'single'; user_id: number; key_ids: [number]; generation: number }
 )
 export interface RecordAccount {
+  email?: string
   user_id: number
   total: number
   recording: number

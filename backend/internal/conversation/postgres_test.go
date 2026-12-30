@@ -41,7 +41,7 @@ func isolated(t *testing.T) (*Service, *memoryStore) {
 	_, err = db.Exec("CREATE SCHEMA " + schema)
 	require.NoError(t, err)
 	t.Cleanup(func() { _, err := db.Exec("DROP SCHEMA " + schema + " CASCADE"); require.NoError(t, err) })
-	_, err = db.Exec(`CREATE TABLE users(id bigint PRIMARY KEY,role text DEFAULT 'user',status text DEFAULT 'active',deleted_at timestamptz);
+	_, err = db.Exec(`CREATE TABLE users(id bigint PRIMARY KEY,email text,role text DEFAULT 'user',status text DEFAULT 'active',deleted_at timestamptz);
  CREATE TABLE api_keys(id bigint PRIMARY KEY,user_id bigint REFERENCES users(id),name text,status text DEFAULT 'active',deleted_at timestamptz);
  CREATE TABLE usage_logs(id bigserial PRIMARY KEY,api_key_id bigint,user_id bigint,request_id text,created_at timestamptz DEFAULT now(),actual_cost numeric(20,10),requested_model text,model text);
  INSERT INTO users(id) VALUES(1),(2),(3),(4);

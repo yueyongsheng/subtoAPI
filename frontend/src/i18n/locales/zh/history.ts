@@ -61,6 +61,8 @@ export default {
   ctlPauseHint: '将暂停本人名下正在记录的 {n} 把密钥，不影响只读分享的密钥。',
   ctlOnNotice: '管理员已于 {time} 开启「{name}」的记录。你可以随时暂停。',
   ctlModalHint: '仅保存文字提问和最终文字回复。客户可自行暂停，管理员可恢复。',
+  ctlAccountLabel: '当前账号',
+  ctlAccountSearch: '搜索账号编号或邮箱',
   ctlCurrent: '当前账号 #{id}',
   ctlLimit: '最多选择 1,000 把密钥。也可使用本账号全部操作。',
   ctlElse: '其他密钥最近变更 · {time} · 总管理员为「{name}」{action} · 查看记录',

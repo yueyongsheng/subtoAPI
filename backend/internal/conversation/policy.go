@@ -32,6 +32,7 @@ type Key struct {
 	Generation       int64      `json:"generation"`
 }
 type Policy struct {
+	Email          string  `json:"email,omitempty"`
 	SummaryEnabled *bool   `json:"summary_enabled,omitempty"`
 	User           int64   `json:"user_id"`
 	Enabled        bool    `json:"enabled"`
@@ -56,8 +57,8 @@ func (s *Service) Policy(ctx context.Context, user int64, admin bool) (Policy, e
 		return p, errUnavailable
 	}
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(a.enabled,false),COALESCE(a.summary_enabled,false) AND COALESCE(a.enabled,false),COALESCE(a.revision,0),COALESCE(a.quota_mib,2048),COALESCE(a.warn_percent,70),
- (SELECT COALESCE(SUM(used_bytes),0) FROM conversation_keys WHERE user_id=$1)
- FROM users u LEFT JOIN conversation_accounts a ON a.user_id=u.id WHERE u.id=$1 AND u.deleted_at IS NULL`, user).Scan(&p.Enabled, &p.SummaryEnabled, &p.Revision, &p.Quota, &p.Warn, &p.Used)
+ (SELECT COALESCE(SUM(used_bytes),0) FROM conversation_keys WHERE user_id=$1), CASE WHEN $2 THEN COALESCE(u.email,'') ELSE '' END
+ FROM users u LEFT JOIN conversation_accounts a ON a.user_id=u.id WHERE u.id=$1 AND u.deleted_at IS NULL`, user, admin).Scan(&p.Enabled, &p.SummaryEnabled, &p.Revision, &p.Quota, &p.Warn, &p.Used, &p.Email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrDenied
 	}
