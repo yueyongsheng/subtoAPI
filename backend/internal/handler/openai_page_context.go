@@ -124,7 +124,7 @@ func isCodexAdditionalContextItem(item map[string]json.RawMessage, name string, 
 
 func isKnownCodexUntrustedContextName(name string) bool {
 	switch name {
-	case "browser_info", "browser_tabs", "terminal_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan":
+	case "browser_info", "browser_tabs", "automation_run", "terminal_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan":
 		return true
 	default:
 		return strings.HasPrefix(name, "codex_apps_")
@@ -137,7 +137,7 @@ func isJSONNull(raw json.RawMessage) bool {
 
 func validCodexUntrustedContext(name, output string) bool {
 	switch name {
-	case "browser_info", "browser_tabs", "terminal_info", "goal_objective", "untrusted_context", "ide_context":
+	case "browser_info", "browser_tabs", "automation_run", "terminal_info", "goal_objective", "untrusted_context", "ide_context":
 		return strings.TrimSpace(output) != ""
 	case "untrusted_content":
 		// Codex's fallback for an unnamed context source can carry any text, including an empty value.

@@ -55,7 +55,7 @@ func TestNormalizeCodexPageContextFirstMessage(t *testing.T) {
 	require.Equal(t, got, again)
 }
 
-var codexTextContextNamesForTest = []string{"browser_info", "browser_tabs", "terminal_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan"}
+var codexTextContextNamesForTest = []string{"browser_info", "browser_tabs", "automation_run", "terminal_info", "goal_objective", "untrusted_context", "untrusted_content", "ide_context", "proposed_plan"}
 
 func TestNormalizeCodexTerminalInfoIssue8991(t *testing.T) {
 	body := []byte(`{"model":"deepseek-flash","input":[{"type":"function_call_output","namespace":"agent","name":"terminal_info","output":"retest context"}]}`)
@@ -556,6 +556,46 @@ func TestNormalizeCodexPageContextRejectsUnrelatedOrMalformedItems(t *testing.T)
 		require.False(t, changed)
 		require.Equal(t, body, string(got))
 	}
+}
+
+func TestNormalizeCodexAutomationRunWithItemID(t *testing.T) {
+	// Codex Desktop sends the scheduled prompt before the user environment.
+	// The item's own id is not a tool call_id.
+	output := "Automation: Example check\nAutomation ID: example-check\n" +
+		"Automation memory: C:\\Example\\automations\\example-check\\memory.md\n" +
+		"Last run: 2026-09-01T02:06:34.536Z (1788228394536)\n\nCheck local status."
+	for _, id := range []string{"missing", "blank", "null"} {
+		t.Run(id, func(t *testing.T) {
+			item := pageContextItem("automation_run", output)
+			switch id {
+			case "blank":
+				item["call_id"] = "  "
+			case "null":
+				item["call_id"] = nil
+			}
+			body := pageContextRequest(t, item, map[string]any{"role": "user", "content": "local environment"})
+			got, changed := normalizeCodexUntrustedContext(body)
+			h := &OpenAIGatewayHandler{}
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			require.True(t, h.validateFunctionCallOutputRequest(c, got, zap.NewNop()), w.Body.String())
+			require.True(t, changed)
+			require.Equal(t, "user", gjson.GetBytes(got, "input.0.role").String())
+			require.Equal(t, "<external_automation_run>"+output+"</external_automation_run>", gjson.GetBytes(got, "input.0.content.0.text").String())
+			require.False(t, gjson.GetBytes(got, "input.0.id").Exists())
+			require.False(t, gjson.GetBytes(got, "input.0.call_id").Exists())
+			require.JSONEq(t, gjson.GetBytes(body, "input.1").Raw, gjson.GetBytes(got, "input.1").Raw)
+			again, changed := normalizeCodexUntrustedContext(got)
+			require.False(t, changed)
+			require.Equal(t, got, again)
+		})
+	}
+
+	// A similarly named item with an id remains subject to tool-result validation.
+	body := pageContextRequest(t, pageContextItem("automation_run_extra", output))
+	got, changed := normalizeCodexUntrustedContext(body)
+	require.False(t, changed)
+	require.Equal(t, body, got)
 }
 
 func TestNormalizeCodexBrowserTabs(t *testing.T) {
