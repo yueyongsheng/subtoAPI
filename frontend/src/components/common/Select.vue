@@ -115,6 +115,7 @@
               {{ props.loading ? t('common.loading') : emptyTextDisplay }}
             </div>
           </div>
+          <slot name="footer" />
         </div>
       </Transition>
     </Teleport>
@@ -122,7 +123,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick, useSlots } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -184,7 +185,8 @@ const props = withDefaults(defineProps<Props>(), {
 const emit = defineEmits<Emits>()
 
 const isOpen = ref(false)
-const searchQuery = ref('')
+const slots = useSlots()
+const searchQuery = defineModel<string>('searchQuery', { default: '' })
 const focusedIndex = ref(-1)
 const containerRef = ref<HTMLElement | null>(null)
 const triggerRef = ref<HTMLButtonElement | null>(null)
@@ -476,11 +478,17 @@ const onDropdownKeyDown = (e: KeyboardEvent) => {
       }
       break
     case 'Escape':
+      if (slots.footer) e.stopPropagation()
       e.preventDefault()
       isOpen.value = false
       triggerRef.value?.focus()
       break
     case 'Tab':
+      if (slots.footer && dropdownRef.value) {
+        const stops = Array.from(dropdownRef.value.querySelectorAll('input:enabled, button:enabled'))
+        const index = stops.indexOf(e.target as Element)
+        if (index >= 0 && stops[index + (e.shiftKey ? -1 : 1)]) return
+      }
       isOpen.value = false
       break
   }

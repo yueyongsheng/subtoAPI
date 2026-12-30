@@ -69,7 +69,12 @@ func (s *Service) noteResult(a candidate, err error) {
 	case errors.Is(err, errQuota):
 		s.note(a.grant, "quota")
 	case errors.Is(err, ErrDenied):
-		if a.continuation {
+		// Only explain a rejected continuation. rootStart validates the user,
+		// thread, root turn and UUIDv7 clock. Allow its one-second tolerance
+		// at the boundary. Never infer timing from session age or usage alone.
+		if a.continuation && a.root > 0 && a.root < a.grant.sinceMS-1000 {
+			s.note(a.grant, "before_recording")
+		} else if a.continuation {
 			s.note(a.grant, "unmatched")
 		} else {
 			s.note(a.grant, "skipped")

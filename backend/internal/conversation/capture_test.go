@@ -64,7 +64,7 @@ func sandbox(t *testing.T) (*Service, *memoryStore) {
 	_, err := rand.Read(key)
 	require.NoError(t, err)
 	s.init(m, key, func() (float64, error) { return 42, nil })
-	s.policy.Store(&snapshot{grants: map[int64]grant{11: {1, 11, 1, 1, 7}}, members: map[int64]bool{1: true}, at: time.Now()})
+	s.policy.Store(&snapshot{grants: map[int64]grant{11: {owner: 1, key: 11, generation: 1, scope: 1, days: 7}}, members: map[int64]bool{1: true}, at: time.Now()})
 	return s, m
 }
 func stream(answer string) string {

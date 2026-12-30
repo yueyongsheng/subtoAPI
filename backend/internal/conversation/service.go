@@ -48,6 +48,7 @@ var (
 )
 
 type grant struct {
+	sinceMS                       int64 // Recording boundary for diagnostics only.
 	owner, key, generation, scope int64
 	days                          int
 }
@@ -209,7 +210,7 @@ func (s *Service) refresh() {
 	state.disk, state.blocked = s.guard.sample(s.disk())
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	rows, err := s.db.QueryContext(ctx, `SELECT k.user_id,k.api_key_id,k.generation,k.scope,k.retention_days,k.recording,COALESCE(k.viewer_id,0)
+	rows, err := s.db.QueryContext(ctx, `SELECT k.user_id,k.api_key_id,k.generation,k.scope,k.retention_days,k.recording,COALESCE(k.viewer_id,0),k.consent_at
  FROM conversation_keys k JOIN conversation_accounts a ON a.user_id=k.user_id JOIN api_keys p ON p.id=k.api_key_id AND p.user_id=k.user_id
  JOIN users u ON u.id=k.user_id WHERE a.enabled AND k.allowed AND p.deleted_at IS NULL AND u.deleted_at IS NULL AND u.status='active'`)
 	if err != nil {
@@ -220,8 +221,9 @@ func (s *Service) refresh() {
 	for rows.Next() {
 		var g grant
 		var recording bool
+		var since sql.NullTime
 		var viewer int64
-		if err = rows.Scan(&g.owner, &g.key, &g.generation, &g.scope, &g.days, &recording, &viewer); err != nil {
+		if err = rows.Scan(&g.owner, &g.key, &g.generation, &g.scope, &g.days, &recording, &viewer, &since); err != nil {
 			state.blocked = "metadata"
 			return
 		}
@@ -230,6 +232,9 @@ func (s *Service) refresh() {
 			state.members[viewer] = true
 		}
 		if recording && state.blocked == "" {
+			if since.Valid {
+				g.sinceMS = since.Time.UnixMilli()
+			}
 			state.grants[g.key] = g
 		}
 	}

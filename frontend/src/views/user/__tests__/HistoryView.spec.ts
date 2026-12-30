@@ -285,6 +285,30 @@ describe('Conversation history', () => {
     }
   })
 
+  it('explains a pre-existing task only on a verified diagnostic and clears it on refresh', async () => {
+    const now = new Date().toISOString()
+    const key = { ...keys[0], recording: true, consented_at: now }
+    api.settings.mockResolvedValue({ ...policy, keys: [key] })
+    const empty = {
+      total: 0, items: [], requests: 0, turns: 0, cost: 0, unlinked_requests: 1974,
+      before_recording_requests: 0, last_request_at: now
+    }
+    api.search.mockResolvedValueOnce({ ...empty, diagnostic: { reason: 'before_recording', at: now, child_at: now } })
+      .mockResolvedValueOnce(empty)
+    view = render()
+    await flushPromises()
+    expect(view.text()).toContain(history.reason_before_recording)
+    expect(view.text()).toContain(history.newTurnHint)
+    expect(view.text()).not.toContain(history.noArchivedText)
+    expect(view.text()).not.toContain(history.reason_unmatched)
+    expect(view.find('article').exists()).toBe(false)
+    await click(history.refresh)
+    await flushPromises()
+    expect(view.text()).not.toContain(history.reason_before_recording)
+    expect(view.text()).not.toContain(history.newTurnHint)
+    expect(view.text()).toContain(history.noArchivedText)
+  })
+
   it('keeps an empty result stable until refresh and then shows a resumed turn', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {

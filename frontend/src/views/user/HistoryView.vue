@@ -590,7 +590,9 @@ onUnmounted(() => {
             }}
           </p>
           <HistoryDiagnostic v-if="list.diagnostic" :value="list.diagnostic" />
-          <p v-if="!list.total && list.before_recording_requests !== list.unlinked_requests" class="muted">{{ t('history.noArchivedText') }}</p>
+          <p v-if="!list.total && list.before_recording_requests !== list.unlinked_requests" class="muted">
+            {{ t(key.recording && list.diagnostic?.reason === 'before_recording' ? 'history.newTurnHint' : 'history.noArchivedText') }}
+          </p>
         </section>
         <div v-else-if="list && !list.total" class="card p-10 text-center">
           <Icon name="chatBubble" class="mx-auto mb-3 text-primary-500" size="lg" />

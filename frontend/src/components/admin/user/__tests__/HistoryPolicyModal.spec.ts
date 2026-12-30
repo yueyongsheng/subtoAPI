@@ -124,7 +124,7 @@ describe('Admin history controls', () => {
     await v.get('[data-testid="ctlSettings"]').trigger('click')
     await v.get('fieldset select').setValue('15')
     expect(v.get('[data-testid="ctlKeys"]').attributes('disabled')).toBeDefined()
-    configure.mockResolvedValueOnce({})
+    configure.mockResolvedValueOnce({ user_id: 1 })
     policy.mockResolvedValueOnce({ user_id: 1, enabled: true, keys: [], guard: '' })
     await v.get('#history-policy').trigger('submit')
     await flushPromises()
@@ -272,6 +272,7 @@ describe('Bulk conversation removal', () => {
   it('never converts an empty key selection to account deletion and preserves drafts', async () => {
     const v = mountPolicy({ used_bytes: 500, recording: true })
     await flushPromises()
+    await v.get('[data-testid="ctlSettings"]').trigger('click')
     await v.get('fieldset input[type=number]').setValue('888')
     await v.get('[data-testid="history-bulk"]').trigger('click')
     const next = v.get('[data-testid="review-keys"]')
@@ -283,7 +284,7 @@ describe('Bulk conversation removal', () => {
     expect(bulkPreview).toHaveBeenLastCalledWith(1, { scope: 'keys', key_ids: [11] })
     expect(v.text()).toContain('1 份')
     expect(bulkDelete).not.toHaveBeenCalled()
-    policy.mockResolvedValueOnce({ used_bytes: 0, keys: [{ id: 11, used_bytes: 0 }] })
+    policy.mockResolvedValueOnce({ user_id: 1, used_bytes: 0, keys: [{ id: 11, used_bytes: 0 }] })
     bulkDelete.mockResolvedValueOnce(sample)
     const confirm = v.get('[data-testid="bulk-confirm"]')
     await Promise.all([confirm.trigger('click'), confirm.trigger('click')])
@@ -353,5 +354,241 @@ describe('Bulk conversation removal', () => {
     await flushPromises()
     expect(bulkPreview).toHaveBeenLastCalledWith(1, { scope: 'keys', key_ids: [11] })
     v.unmount()
+  })
+})
+
+const demoAccounts = [1, 2, 3, 4, 5, 6, 53, 530].map((id) => ({
+  user_id: id,
+  email: 'team' + id + '@example.com',
+  total: 2,
+  recording: id === 1 ? 2 : id === 2 ? 0 : 1,
+  paused: id > 2 ? 1 : 0,
+  startable: id > 2 ? 1 : 0,
+  closable: 2
+}))
+function demoPolicy(id: number, count = 1) {
+  return {
+    user_id: id, email: 'team' + id + '@example.com', enabled: true, revision: 12,
+    quota_mib: 2048, warn_percent: 70, used_bytes: 0, guard: '',
+    keys: Array.from({ length: count }, (_, i) => ({
+      id: id * 100 + i, name: 'Key ' + i, allowed: true, recording: true,
+      quota_mib: 512, used_bytes: 0, retention_days: 7, viewer_id: 0, generation: 3
+    }))
+  }
+}
+const byTest = (id: string) => '[data-testid="' + id + '"]'
+async function openList(v: ReturnType<typeof mountPolicy>) {
+  await flushPromises()
+  recordPreview.mockResolvedValueOnce({ accounts: demoAccounts })
+  await v.get(byTest('ctlPlatform')).trigger('click')
+  await flushPromises()
+}
+async function pickAccount(v: ReturnType<typeof mountPolicy>, id = 53) {
+  await v.get('#history-account').trigger('click')
+  await flushPromises()
+  const menu = Array.from(document.querySelectorAll('[role=listbox]')).at(-1)!
+  await new DOMWrapper(menu.querySelector<HTMLInputElement>('.select-search-input')!).setValue('#' + id)
+  await flushPromises()
+  const options = menu.querySelectorAll('[role=option]')
+  expect(options).toHaveLength(1)
+  await new DOMWrapper(options[0]).trigger('click')
+  await flushPromises()
+}
+
+describe('History account filters and settings', () => {
+  it('filters the whole list locally, keeps both global actions locked and resets to page one', async () => {
+    const v = mountPolicy()
+    try {
+      await openList(v)
+      const calls = recordPreview.mock.calls.length
+      const list = v.get(byTest('platform-list'))
+      const search = list.get('input')
+      const status = list.get('select')
+      const actions = [v.get(byTest('record-all-start')), v.get(byTest('record-all-close'))]
+      const rows = () => list.findAll('[data-testid^="account-row-"]')
+      expect(rows()).toHaveLength(5)
+      expect(actions.every(a => a.attributes('disabled') === undefined)).toBe(true)
+      await search.setValue(' TEAM53@ ')
+      expect(rows()).toHaveLength(1)
+      expect(rows()[0].text()).toContain('team53@example.com')
+      await search.setValue('53')
+      expect(rows()).toHaveLength(2)
+      await search.setValue('#53')
+      expect(rows()).toHaveLength(1)
+      await status.setValue('on')
+      expect(list.text()).toContain(history.ctlNoAccounts)
+      await search.setValue('')
+      expect(rows()[0].text()).toContain('team1@example.com')
+      await status.setValue('off')
+      expect(rows()[0].text()).toContain('team2@example.com')
+      for (const value of ['startable', 'paused']) {
+        await status.setValue(value)
+        expect(rows()).toHaveLength(5)
+        expect(list.text()).toContain('匹配 6 个')
+        for (const action of actions) {
+          expect(action.attributes('disabled')).toBeDefined()
+          await action.trigger('click')
+        }
+      }
+      expect(recordPreview.mock.calls.length).toBe(calls)
+      expect(v.text()).toContain(history.ctlFilteredLock)
+      await list.get('button').trigger('click')
+      expect(actions.every(a => a.attributes('disabled') === undefined)).toBe(true)
+      expect(list.get(byTest('platform-pages')).text()).toContain('1 / 2')
+    } finally { v.unmount() }
+  })
+
+  it('opens settings directly and restores the filtered page after refreshing the overview', async () => {
+    const v = mountPolicy()
+    try {
+      await openList(v)
+      const list = () => v.get(byTest('platform-list'))
+      await list().get('input').setValue('Example')
+      await list().get('select').setValue('paused')
+      await list().get('[aria-label="下一页"]').trigger('click')
+      policy.mockResolvedValueOnce(demoPolicy(530))
+      await list().get(byTest('account-row-530')).findAll('button')[1].trigger('click')
+      await flushPromises()
+      expect(v.get('#history-account').text()).toContain('#530')
+      expect(v.find(byTest('record-controls')).exists()).toBe(false)
+      recordPreview.mockResolvedValueOnce({ accounts: demoAccounts })
+      await v.get(byTest('back-to-platform')).trigger('click')
+      await flushPromises()
+      expect((list().get('input').element as HTMLInputElement).value).toBe('Example')
+      expect((list().get('select').element as HTMLSelectElement).value).toBe('paused')
+      expect(list().get(byTest('platform-pages')).text()).toContain('2 / 2')
+      expect(list().text()).toContain('team530@example.com')
+      expect(v.get(byTest('record-all-close')).attributes('disabled')).toBeDefined()
+    } finally { v.unmount() }
+  })
+
+  it('keeps the original draft after cancelling or failing a save, then only saves it to its original ID', async () => {
+    const v = mountPolicy()
+    try {
+      await flushPromises()
+      await v.get(byTest('ctlSettings')).trigger('click')
+      const quota = () => v.get<HTMLInputElement>('#history-policy input[type=number]')
+      await quota().setValue('4096')
+      recordPreview.mockResolvedValueOnce({ accounts: demoAccounts })
+      const writes = configure.mock.calls.length
+      const reads = policy.mock.calls.length
+      await pickAccount(v)
+      expect(v.get(byTest('pending-change')).text()).toContain('team53@example.com')
+      await v.get(byTest('keep-editing')).trigger('click')
+      expect(quota().element.value).toBe('4096')
+      expect(configure.mock.calls.length).toBe(writes)
+      await pickAccount(v)
+      configure.mockRejectedValueOnce(new Error('conflict'))
+      await v.get(byTest('save-draft')).trigger('click')
+      await flushPromises()
+      expect(v.get('[role=alert]').text()).toContain('conflict')
+      expect(policy.mock.calls.length).toBe(reads)
+      expect(quota().element.value).toBe('4096')
+      await pickAccount(v)
+      configure.mockResolvedValueOnce({ user_id: 1 })
+      policy.mockResolvedValueOnce(demoPolicy(53))
+      await v.get(byTest('save-draft')).trigger('click')
+      await flushPromises()
+      expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 1, quota_mib: 4096 }))
+      expect(v.get('#history-account').text()).toContain('team53@example.com')
+      expect(quota().element.value).toBe('2048')
+      expect(v.find('[data-key="11"]').exists()).toBe(false)
+      expect(v.find(byTest('record-controls')).exists()).toBe(false)
+    } finally { v.unmount() }
+  })
+
+  it('does not save discarded changes or show old controls after a wrong account response', async () => {
+    const v = mountPolicy()
+    try {
+      await flushPromises()
+      await v.get(byTest('ctlSettings')).trigger('click')
+      await v.get('fieldset select').setValue('15')
+      const writes = configure.mock.calls.length
+      recordPreview.mockResolvedValueOnce({ accounts: demoAccounts })
+      await pickAccount(v)
+      policy.mockResolvedValueOnce(demoPolicy(530))
+      await v.get(byTest('discard-draft')).trigger('click')
+      await flushPromises()
+      expect(configure.mock.calls.length).toBe(writes)
+      expect(policy).toHaveBeenLastCalledWith(53)
+      expect(v.get('[role=alert]').text()).toContain(history.error)
+      expect(v.find('#history-policy').exists()).toBe(false)
+      expect(v.find('#history-account').exists()).toBe(false)
+    } finally { v.unmount() }
+  })
+
+  it('keeps the draft on an invalid save response and does not load the target account', async () => {
+    const v = mountPolicy()
+    try {
+      await flushPromises()
+      await v.get(byTest('ctlSettings')).trigger('click')
+      await v.get('fieldset select').setValue('30')
+      const reads = policy.mock.calls.length
+      recordPreview.mockResolvedValueOnce({ accounts: demoAccounts })
+      await pickAccount(v)
+      configure.mockResolvedValueOnce({ user_id: 53 })
+      await v.get(byTest('save-draft')).trigger('click')
+      await flushPromises()
+      expect(policy.mock.calls.length).toBe(reads)
+      expect(v.get('#history-account').text()).toContain('team1@example.com')
+      expect(v.get<HTMLSelectElement>('fieldset select').element.value).toBe('30')
+      expect(v.get('[role=alert]').text()).toContain(history.error)
+    } finally { v.unmount() }
+  })
+
+  it('validates hidden key edits and saves every key even when the list is filtered', async () => {
+    const v = mountPolicy()
+    try {
+      await flushPromises()
+      await v.get(byTest('ctlSettings')).trigger('click')
+      recordPreview.mockResolvedValueOnce({ accounts: demoAccounts })
+      policy.mockResolvedValueOnce(demoPolicy(53, 6))
+      await pickAccount(v)
+      const writes = configure.mock.calls.length
+      const form = v.get('#history-policy')
+      const quota = form.get('[data-key="5300"] input[type=number]')
+      await quota.setValue('0')
+      await form.get('input[type=search]').setValue('Key 5')
+      expect(quota.element.closest('fieldset')?.style.display).toBe('none')
+      await form.trigger('submit')
+      await flushPromises()
+      expect(configure.mock.calls.length).toBe(writes)
+      expect(form.get<HTMLInputElement>('input[type=search]').element.value).toBe('#5300')
+      expect(quota.element.closest('fieldset')?.style.display).not.toBe('none')
+      await quota.setValue('999')
+      await form.get('input[type=search]').setValue('#5305')
+      await form.get('[data-key="5305"] select').setValue('30')
+      configure.mockResolvedValueOnce({ user_id: 53 })
+      policy.mockResolvedValueOnce(demoPolicy(53, 6))
+      await form.trigger('submit')
+      await flushPromises()
+      const data = configure.mock.calls.at(-1)?.[0]
+      expect(data.keys).toHaveLength(6)
+      expect(data.keys[0].quota_mib).toBe(999)
+      expect(data.keys[5].retention_days).toBe(30)
+    } finally { v.unmount() }
+  })
+
+  it('selects only the visible page and keeps an explicit cross-page selection for review', async () => {
+    const v = mountPolicy()
+    try {
+      await flushPromises()
+      recordPreview.mockResolvedValueOnce({ accounts: demoAccounts })
+      policy.mockResolvedValueOnce(demoPolicy(53, 6))
+      await pickAccount(v)
+      const controls = v.get(byTest('record-controls'))
+      const all = controls.get('input[type=checkbox]')
+      await all.setValue(true)
+      await controls.get('[aria-label="下一页"]').trigger('click')
+      expect(controls.text()).toContain('已选 5 把')
+      expect(controls.get<HTMLInputElement>(byTest('choose-5305')).element.checked).toBe(false)
+      await all.setValue(true)
+      await controls.get('input[type=search]').setValue('#5301')
+      await all.setValue(false)
+      recordPreview.mockResolvedValueOnce({ changed: 5, token: 'demo', skipped: {} })
+      await v.get(byTest('record-selected-close')).trigger('click')
+      await flushPromises()
+      expect(recordPreview).toHaveBeenLastCalledWith({ scope: 'keys', action: 'close', user_id: 53, key_ids: [5300, 5302, 5303, 5304, 5305] })
+    } finally { v.unmount() }
   })
 })
