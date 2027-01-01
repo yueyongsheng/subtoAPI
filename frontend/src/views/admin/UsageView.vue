@@ -591,11 +591,14 @@ const getRequestTypeLabel = (log: AdminUsageLog): string => {
 }
 
 const exportToExcel = async () => {
-  if (exporting.value) return; exporting.value = true; exportProgress.show = true
+  if (exporting.value) return
+  exporting.value = true
+  Object.assign(exportProgress, { show: true, progress: 0, current: 0, total: 0, estimatedTime: '' })
   const c = new AbortController(); exportAbortController = c
   try {
     let p = 1; let total = pagination.total; let exportedCount = 0
     const { default: writeXlsxFile } = await import('write-excel-file/browser')
+    if (c.signal.aborted) return
     const headers = [
       t('usage.time'), t('admin.usage.user'), t('admin.usage.username'), t('usage.apiKeyFilter'),
       t('admin.usage.account'), t('usage.requestedModel'), t('usage.sentUpstreamModel'), t('usage.upstreamResponseModel'), t('usage.upstreamModelMismatch'), t('usage.requestedReasoningEffort'), t('usage.reasoningEffort'), t('admin.usage.group'),
@@ -645,8 +648,17 @@ const exportToExcel = async () => {
         .toFile(`usage_${filters.value.start_date}_to_${filters.value.end_date}.xlsx`)
       appStore.showSuccess(t('usage.exportSuccess'))
     }
-  } catch (error) { console.error('Failed to export:', error); appStore.showError('Export Failed') }
-  finally { if(exportAbortController === c) { exportAbortController = null; exporting.value = false; exportProgress.show = false } }
+  } catch (error) {
+    if (c.signal.aborted) return
+    console.error('Failed to export:', error)
+    appStore.showError('Export Failed')
+  } finally {
+    if (exportAbortController === c) {
+      exportAbortController = null
+      exporting.value = false
+      exportProgress.show = false
+    }
+  }
 }
 
 // Column visibility
