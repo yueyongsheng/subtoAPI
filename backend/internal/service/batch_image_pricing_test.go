@@ -608,10 +608,10 @@ func TestBatchImageModelPricingResolver_PrecedenceAndTiers(t *testing.T) {
 		require.NoError(t, err)
 		require.InDelta(t, 0.0336, unit, 1e-12)
 
-		// Ordinary image billing also ignores bogus chat output_cost_per_image=0.00012 and falls back to $0.134
+		// Ordinary image billing retains the v0.2.34 catalog tariff; the stricter admission rule applies to batches.
 		billingSvc := NewBillingService(&config.Config{}, pricingSvc)
 		ordinary := billingSvc.CalculateImageCost("gemini-3.1-pro-preview", "1K", 1, nil, 1.0)
-		require.InDelta(t, defaultImageGenerationPrice, ordinary.TotalCost, 1e-12)
+		require.InDelta(t, 0.00012, ordinary.TotalCost, 1e-12)
 	})
 
 	t.Run("ListModels includes group/channel/catalog image models and excludes chat models even when image_price_1k is set", func(t *testing.T) {

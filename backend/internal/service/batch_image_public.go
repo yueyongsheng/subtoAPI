@@ -191,7 +191,7 @@ func NewBatchImagePublicService(repo BatchImageRepository, accountRepo AccountRe
 		UserGroupRateRepo: userGroupRateRepo,
 		Queue:             queue,
 		ProviderRegistry:  NewBatchImageProviderRegistryFromConfig(cfg),
-		Pricing:           pricing,
+		Pricing:           retainBatchImagePricing(pricing),
 		BillingRepo:       billingRepo,
 		AuthCache:         authCache,
 		Config:            cfg,
@@ -1076,7 +1076,7 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 		// 生产环境注入 *BatchImageModelPricingResolver 时统一委托给 BatchImageUnitPrice，
 		// 保证 Submit、ListModels 与 Settle 共享唯一准入与定价优先级实现；
 		// 仅当单测注入自定义 mock BatchImagePricingResolver 时走内联分组覆盖回退。
-		if _, usesUnifiedModelResolver := s.Pricing.(*BatchImageModelPricingResolver); !usesUnifiedModelResolver {
+		if _, usesUnifiedModelResolver := s.Pricing.(interface{ resolvesGroupImagePrice() }); !usesUnifiedModelResolver {
 			if groupModelUnit, ok := resolveBatchImageGroupModelUnitPrice(group, parsedModel, imageSize); ok {
 				unit = groupModelUnit
 			} else if configuredUnit := group.GetImagePrice(imageSize); configuredUnit != nil && *configuredUnit >= 0 {

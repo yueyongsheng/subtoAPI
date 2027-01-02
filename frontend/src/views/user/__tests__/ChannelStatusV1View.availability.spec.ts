@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ChannelStatusV1View from '../ChannelStatusV1View.vue'
 import MonitorCard from '@/components/user/monitor/MonitorCard.vue'
+import { DEFAULT_INTERVAL_SECONDS } from '@/constants/channelMonitor'
 
 const api = vi.hoisted(() => ({ list: vi.fn(), status: vi.fn() }))
 vi.mock('@/api/channelMonitor', () => api)
@@ -73,7 +74,7 @@ describe('channel status 24-hour availability', () => {
     expect(next.toggle().attributes('aria-pressed')).toBe('true')
     expect(next.ids()).toEqual([3, 4, 2, 1])
     api.list.mockResolvedValue({ items: [monitor(1, null), monitor(2, 100), monitor(3, 0)] })
-    await vi.advanceTimersByTimeAsync(60000)
+    await vi.advanceTimersByTimeAsync(DEFAULT_INTERVAL_SECONDS * 1000)
     await flushPromises()
     expect(next.ids()).toEqual([2, 3, 1])
     await next.toggle().trigger('click')

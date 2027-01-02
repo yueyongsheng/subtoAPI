@@ -43,7 +43,7 @@ func ProvideBatchImageWorkerRuntime(
 			Repo:         repo,
 			BillingRepo:  billingRepo,
 			UsageLogRepo: usageLogRepo,
-			Pricing:      pricing,
+			Pricing:      retainBatchImagePricing(pricing),
 			AuthCache:    authCache,
 			Config:       cfg,
 		},
